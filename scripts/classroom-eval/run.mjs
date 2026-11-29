@@ -9,6 +9,7 @@
 // limit does not stop the run). Keep it in your shell only; never paste it into a chat or commit it.
 // Each case uses about 3 tutor turns (plan, opening, answer), 4 when it has an earlier question. Sessions are deleted afterwards
 // unless you pass --keep. Run it once with the backend flag off and once with CLASSROOM_TEACHING_V21=true to compare.
+// For adaptive teaching also run it with --mastery struggling and --mastery strong, with CLASSROOM_ADAPTIVE_V21 off and then on.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,6 +72,30 @@ function check(c, answer, first) {
   return { pass: !missing.length && !forbidden.length && !tooSimilar, missing, forbidden, similarity, tooSimilar };
 }
 
+// --mastery struggling|strong: before the opening turn, builds a mastery row for step 1 through the real check-in endpoints, so the
+// adaptive guidance (CLASSROOM_ADAPTIVE_V21=true, Premium account) has something to act on. Use a dedicated Premium test account:
+// the run clears ALL mastery rows of that account when it finishes (DELETE /classroom/mastery), unless you pass --keep-mastery.
+const MASTERY = opt('mastery');
+if (MASTERY && !['struggling', 'strong'].includes(MASTERY)) { console.error('--mastery must be "struggling" or "strong".'); process.exit(1); }
+
+async function seedMastery(sid, mode) {
+  const quiz = await call('POST', `/classroom/sessions/${sid}/steps/0/assessment`);
+  const submit = (answers) => call('POST', `/classroom/sessions/${sid}/assessments/${quiz.id}/attempts`, { answers });
+  const guess = quiz.questions.map((q) => (q.kind === 'MCQ' ? { questionId: q.id, choice: 0 } : q.kind === 'TRUE_FALSE' ? { questionId: q.id, truth: true } : { questionId: q.id, text: 'I am not sure' }));
+  const blank = quiz.questions.map((q) => (q.kind === 'MCQ' ? { questionId: q.id, choice: 0 } : { questionId: q.id }));
+  let r = await submit(mode === 'struggling' ? blank : guess);
+  if (mode === 'strong') {
+    for (let n = 0; n < 4; n++) {
+      const right = r.results.map((x) => (x.kind === 'MCQ' ? { questionId: x.id, choice: x.answer } : x.kind === 'TRUE_FALSE' ? { questionId: x.id, truth: x.answer } : { questionId: x.id, text: String(x.answer) }));
+      r = await submit(right);
+      const mine = (await call('GET', '/classroom/mastery')).items[0];
+      if (mine && mine.score >= 85 && mine.attempts >= 2) break;
+    }
+  }
+  const items = (await call('GET', '/classroom/mastery')).items;
+  return items[0] ? { score: items[0].score, attempts: items[0].attempts } : null;
+}
+
 const { cases } = JSON.parse(readFileSync(join(here, 'cases.json'), 'utf8'));
 let todo = cases.filter((c) => (!opt('category') || c.category === opt('category')) && (!opt('id') || c.id === opt('id')));
 if (opt('limit')) todo = todo.slice(0, Number(opt('limit')));
@@ -86,6 +111,11 @@ for (const [i, c] of todo.entries()) {
     sid = session.id;
     await call('POST', `/classroom/sessions/${sid}/plan`);
     await sleep(delay);
+    if (MASTERY) {
+      await call('DELETE', '/classroom/mastery');
+      row.seeded = await seedMastery(sid, MASTERY);
+      if (!row.seeded) throw new Error('No mastery row was recorded: is this a Premium account on a backend that records mastery?');
+    }
     row.opening = await ask(sid, `${c.id}-0`, c.history?.[0] ?? 'Let us begin.', undefined);
     await sleep(delay);
     row.firstAnswer = c.history?.length ? row.opening : null;
@@ -103,12 +133,14 @@ for (const [i, c] of todo.entries()) {
   await sleep(delay);
 }
 
+if (MASTERY && !has('keep-mastery')) { try { await call('DELETE', '/classroom/mastery'); } catch { /* the student can clear it from the app */ } }
 mkdirSync(join(here, 'results'), { recursive: true });
 const out = { label, api: API, ranAt: new Date().toISOString(), results };
 writeFileSync(join(here, 'results', `${label}.json`), JSON.stringify(out, null, 2));
 const md = [`# Classroom teaching eval: ${label}`, '', `Ran ${results.length} cases at ${out.ranAt}. Automatic checks only catch missing key facts; read each answer against its rubric.`, ''];
 for (const r of results) {
   md.push(`## ${r.id}: ${r.topic} (${r.category}) ${r.checks.pass ? 'PASS' : 'REVIEW'}`, '', `**Question:** ${r.probe}`, '', `**Rubric:** ${r.rubric}`, '');
+  if (r.seeded) md.push(`**Mastery before the lesson:** score ${r.seeded.score}, ${r.seeded.attempts} attempt(s) (${MASTERY})`, '');
   if (r.error) md.push(`**Error:** ${r.error}`, '');
   else { if (r.checks.missing.length) md.push(`**Missing:** ${r.checks.missing.join('; ')}`, ''); if (r.checks.forbidden.length) md.push(`**Forbidden text found:** ${r.checks.forbidden.join('; ')}`, ''); if (r.checks.similarity !== null) md.push(`**Similarity to the first explanation:** ${r.checks.similarity}${r.checks.tooSimilar ? ' (too similar)' : ''}`, '');
     if (r.firstAnswer) md.push('**First explanation:**', '', r.firstAnswer.split('\n').map((l) => `> ${l}`).join('\n'), '');

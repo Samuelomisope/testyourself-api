@@ -121,6 +121,7 @@ model User {
   classroomSessions ClassroomSession[]
   classroomUsage ClassroomUsage[]
   classroomAttempts ClassroomAttempt[]
+  classroomMastery ClassroomMastery[]
 }
 
 model PremiumPayment {
@@ -1038,6 +1039,26 @@ model ClassroomAttempt {
 
   @@index([assessmentId, userId, createdAt])
   @@index([userId, createdAt])
+}
+
+// A running score for one topic and lesson step, built from a student's check-in results.
+// topicKey is a hash of course + topic + step title, so unrelated topics never share a row.
+// Premium lessons use it to adapt; the student can read and delete it at any time. Deleted with the account.
+model ClassroomMastery {
+  id         String   @id @default(uuid())
+  userId     String
+  topicKey   String   @db.VarChar(64)
+  topicLabel String   @db.VarChar(200)
+  courseId   String?
+  score      Int
+  lastScore  Int
+  attempts   Int      @default(1)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, topicKey])
+  @@index([userId, updatedAt])
 }
 
 enum MaterialReportReason {
