@@ -76,7 +76,9 @@ export function guidanceFor(level: MasteryLevel): string {
   }
   if (level === 'STRONG') {
     return 'Adaptive guidance (the student has shown a solid grasp of this topic): '
-      + 'do not repeat the basics; keep the fundamentals brief, move quickly to the core idea, and give a more challenging example or a real engineering application, ending with a question that makes them apply it.'
+      + 'do not re-teach the basics; define each key term in one sentence and move straight to the core idea. '
+      + 'Give only one worked example and make it clearly harder than a starter problem, for example by combining two ideas, using non-round numbers, or setting it in a real engineering situation. '
+      + 'End with a question that makes the student apply or extend the idea, such as changing a condition and predicting the result, or finding where the method stops working.'
       + TONE;
   }
   return '';

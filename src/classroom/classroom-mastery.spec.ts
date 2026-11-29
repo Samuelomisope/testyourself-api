@@ -59,8 +59,9 @@ describe('classroom mastery rules', () => {
     expect(hard).toMatch(/checking understanding/);
     expect(hard).toMatch(/off day/);
     const strong = guidanceFor('STRONG');
-    expect(strong).toMatch(/do not repeat the basics/);
-    expect(strong).toMatch(/more challenging/);
+    expect(strong).toMatch(/do not re-teach the basics/);
+    expect(strong).toMatch(/clearly harder/);
+    expect(strong).toMatch(/apply or extend/);
     for (const g of [hard, strong, guidanceFor('DIFFICULTY')]) {
       expect(g).toMatch(/encouraging/);
       expect(g).toMatch(/Never mention scores/);
