@@ -18,7 +18,7 @@
       "mustInclude": [["pressure"], ["velocity|speed"], ["incompressible"], ["inviscid|frictionless|no friction|non-viscous"], ["streamline|steady"]],
       "rubric": "P + 1/2 rho v^2 + rho g h constant along a streamline, for steady, incompressible, inviscid flow." },
     { "id": "hard-6", "category": "hard-concept", "topic": "Eigenvalues and eigenvectors", "probe": "What are eigenvalues and eigenvectors, and what do they mean physically?",
-      "mustInclude": [["Av\\s*=\\s*λ\\s*v|A\\s*x\\s*=\\s*λ\\s*x|scal(ed|es|ing)|same direction"]],
+      "mustInclude": [["A\\s*v\\s*=\\s*λ\\s*v|A\\s*x\\s*=\\s*λ\\s*x|scal(ed|es|ing)|same direction"]],
       "rubric": "Av = lambda v: the direction is unchanged, only scaled. Gives an engineering meaning such as principal axes or natural frequencies." },
 
     { "id": "alt-1", "category": "alternative-explanation", "topic": "Poisson's ratio", "history": ["Explain Poisson's ratio."], "probe": "I still don't get it. Can you explain it a different way, with a simple everyday example?",
