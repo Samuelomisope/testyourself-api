@@ -20,6 +20,13 @@ describe('classroom 2.1 teaching guidance', () => {
       expect(TEACHING_STYLE.toLowerCase()).toContain(phrase.toLowerCase());
     }
   });
+  it('keeps heat and thermal energy distinct and teaches ideal versus real systems', () => {
+    expect(TEACHING_STYLE).toContain('thermal energy');
+    expect(TEACHING_STYLE).toContain('never say an object contains, holds or stores heat');
+    expect(TEACHING_STYLE).toContain('state its assumptions');
+    expect(TEACHING_STYLE).toContain('airway resistance');
+    expect(TEACHING_STYLE).toContain('fan pressure');
+  });
   it('asks the plan for a teaching sequence and never to invent sources', () => {
     expect(PLAN_STYLE).toContain('recap and practice');
     expect(PLAN_STYLE).toContain('Never invent sources');

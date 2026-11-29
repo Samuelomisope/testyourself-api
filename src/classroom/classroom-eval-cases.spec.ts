@@ -10,6 +10,7 @@ type EvalCase = {
   history?: string[];
   mustInclude?: string[][];
   mustNotInclude?: string[];
+  allowNegated?: boolean;
   mustDiffer?: boolean;
 };
 const file = JSON.parse(

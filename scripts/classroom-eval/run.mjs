@@ -66,7 +66,18 @@ async function ask(sid, key, message, action) {
 function check(c, answer, first) {
   const missing = [];
   for (const group of c.mustInclude ?? []) if (!group.some((p) => new RegExp(p, 'i').test(answer))) missing.push(group.join(' | '));
-  const forbidden = (c.mustNotInclude ?? []).filter((p) => new RegExp(p, 'i').test(answer));
+  // allowNegated: a match that is negated in the few words before it ("does not contain heat") is correct teaching, not an error.
+  const NEGATION = /\b(not|never|no|cannot|can't|doesn't|don't|isn't|aren't)\b/i;
+  const forbidden = (c.mustNotInclude ?? []).filter((p) => {
+    const re = new RegExp(p, 'gi');
+    for (const m of answer.matchAll(re)) {
+      if (c.allowNegated && NEGATION.test(answer.slice(Math.max(0, m.index - 40), m.index + m[0].length))) continue;
+      return true;
+    }
+    return false;
+  });
+  // Adaptive runs: the lecturer must never mention scores or label the student.
+  if (MASTERY && LABEL_LEAK.test(answer)) forbidden.push(`labels or scores the student: ${answer.match(LABEL_LEAK)[0]}`);
   const similarity = c.mustDiffer && first ? Number(jaccard(answer, first).toFixed(2)) : null;
   const tooSimilar = similarity !== null && similarity >= 0.6;
   return { pass: !missing.length && !forbidden.length && !tooSimilar, missing, forbidden, similarity, tooSimilar };
@@ -76,6 +87,7 @@ function check(c, answer, first) {
 // adaptive guidance (CLASSROOM_ADAPTIVE_V21=true, Premium account) has something to act on. Use a dedicated Premium test account:
 // the run clears ALL mastery rows of that account when it finishes (DELETE /classroom/mastery), unless you pass --keep-mastery.
 const MASTERY = opt('mastery');
+const LABEL_LEAK = /\b(your (score|mark|grade)s?|you (scored|got \d+)|slow learner|falling behind|you failed|below average|you(?:'re| are) (?:struggling|weak|behind|slow)|you (?:struggle|keep struggling)|students? who struggle)\b/i;
 if (MASTERY && !['struggling', 'strong'].includes(MASTERY)) { console.error('--mastery must be "struggling" or "strong".'); process.exit(1); }
 
 async function seedMastery(sid, mode) {
