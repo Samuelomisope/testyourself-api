@@ -51,7 +51,11 @@ export function topicLabel(topic: string, stepTitle: string): string {
   return `${topic.replace(/\s+/g, ' ').trim()} — ${stepTitle.replace(/\s+/g, ' ').trim()}`.slice(0, 200);
 }
 
-/** Recording is for Premium students unless CLASSROOM_MASTERY_RECORD_ALL=true (only once the student-facing notice and clear control ship). */
+/**
+ * Initial release: mastery is recorded for Premium students only, checked on every attempt, so recording starts when a student upgrades
+ * and stops when Premium ends. CLASSROOM_MASTERY_RECORD_ALL=true is the single switch a later phase can use to include Free students;
+ * it must stay unset until real Premium usage has been reviewed and the student-facing notice and clear control ship.
+ */
 export function recordsFor(premium: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
   return premium || env.CLASSROOM_MASTERY_RECORD_ALL === 'true';
 }

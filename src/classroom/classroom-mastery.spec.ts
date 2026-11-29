@@ -118,6 +118,15 @@ describe('ClassroomService mastery', () => {
     await record();
     expect(db.$executeRaw).toHaveBeenCalledTimes(1);
   });
+  it('starts recording from the moment a Free student upgrades, and stops when Premium ends', async () => {
+    db.user.findUnique.mockResolvedValueOnce(free).mockResolvedValueOnce(premium).mockResolvedValueOnce({ ...premium, premiumUntil: new Date(Date.now() - 1000) });
+    await record();
+    expect(db.$executeRaw).toHaveBeenCalledTimes(0);
+    await record();
+    expect(db.$executeRaw).toHaveBeenCalledTimes(1);
+    await record();
+    expect(db.$executeRaw).toHaveBeenCalledTimes(1);
+  });
   it('skips empty check-ins and steps without a title', async () => {
     db.user.findUnique.mockResolvedValue(premium);
     await record(0, 0);
