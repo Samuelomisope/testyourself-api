@@ -111,12 +111,15 @@ async function seedMastery(sid, mode) {
 const { cases } = JSON.parse(readFileSync(join(here, 'cases.json'), 'utf8'));
 let todo = cases.filter((c) => (!opt('category') || c.category === opt('category')) && (!opt('id') || c.id === opt('id')));
 if (opt('limit')) todo = todo.slice(0, Number(opt('limit')));
+// --repeat N asks every selected case N times in fresh sessions, to see whether the behaviour is consistent.
+const REPEAT = Math.max(1, Math.min(10, Number(opt('repeat')) || 1));
+if (REPEAT > 1) todo = todo.flatMap((c) => Array.from({ length: REPEAT }, (_, k) => ({ ...c, run: k + 1 })));
 console.log(`Running ${todo.length} case(s) against ${API} as "${label}" (about ${todo.length * 3.2 | 0} tutor turns)`);
 
 const results = [];
 for (const [i, c] of todo.entries()) {
   const started = Date.now();
-  const row = { id: c.id, category: c.category, topic: c.topic, probe: c.probe, rubric: c.rubric };
+  const row = { run: c.run, id: c.id, category: c.category, topic: c.topic, probe: c.probe, rubric: c.rubric };
   let sid;
   try {
     const session = await call('POST', '/classroom/sessions', { topic: c.topic, mode: 'CLASSROOM', sourceMode: 'GENERAL', tutorVoice: 'FEMALE' });
@@ -141,7 +144,7 @@ for (const [i, c] of todo.entries()) {
   }
   row.seconds = Math.round((Date.now() - started) / 1000);
   results.push(row);
-  console.log(`[${i + 1}/${todo.length}] ${c.id.padEnd(8)} ${row.error ? 'ERROR ' + row.error : row.checks.pass ? 'pass' : 'CHECK'} (${row.seconds}s)`);
+  console.log(`[${i + 1}/${todo.length}] ${(c.id + (c.run ? '#' + c.run : '')).padEnd(10)} ${row.error ? 'ERROR ' + row.error : row.checks.pass ? 'pass' : 'CHECK'} (${row.seconds}s)`);
   await sleep(delay);
 }
 
@@ -151,12 +154,16 @@ const out = { label, api: API, ranAt: new Date().toISOString(), results };
 writeFileSync(join(here, 'results', `${label}.json`), JSON.stringify(out, null, 2));
 const md = [`# Classroom teaching eval: ${label}`, '', `Ran ${results.length} cases at ${out.ranAt}. Automatic checks only catch missing key facts; read each answer against its rubric.`, ''];
 for (const r of results) {
-  md.push(`## ${r.id}: ${r.topic} (${r.category}) ${r.checks.pass ? 'PASS' : 'REVIEW'}`, '', `**Question:** ${r.probe}`, '', `**Rubric:** ${r.rubric}`, '');
+  md.push(`## ${r.id}${r.run ? ` run ${r.run}` : ''}: ${r.topic} (${r.category}) ${r.checks.pass ? 'PASS' : 'REVIEW'}`, '', `**Question:** ${r.probe}`, '', `**Rubric:** ${r.rubric}`, '');
   if (r.seeded) md.push(`**Mastery before the lesson:** score ${r.seeded.score}, ${r.seeded.attempts} attempt(s) (${MASTERY})`, '');
   if (r.error) md.push(`**Error:** ${r.error}`, '');
   else { if (r.checks.missing.length) md.push(`**Missing:** ${r.checks.missing.join('; ')}`, ''); if (r.checks.forbidden.length) md.push(`**Forbidden text found:** ${r.checks.forbidden.join('; ')}`, ''); if (r.checks.similarity !== null) md.push(`**Similarity to the first explanation:** ${r.checks.similarity}${r.checks.tooSimilar ? ' (too similar)' : ''}`, '');
     if (r.firstAnswer) md.push('**First explanation:**', '', r.firstAnswer.split('\n').map((l) => `> ${l}`).join('\n'), '');
     md.push('**Tutor answer:**', '', r.answer.split('\n').map((l) => `> ${l}`).join('\n'), ''); }
+}
+if (REPEAT > 1) {
+  const by = {}; for (const r of results) (by[r.id] ??= []).push(r);
+  md.splice(3, 0, '## Consistency across repeats', '', '| Case | Runs | Passed | Verdict |', '|---|---|---|---|', ...Object.entries(by).map(([id, rs]) => { const p = rs.filter((r) => r.checks.pass).length; return `| ${id} | ${rs.length} | ${p} | ${p === rs.length ? 'consistent' : p === 0 ? 'consistently failing' : 'INCONSISTENT'} |`; }), '');
 }
 writeFileSync(join(here, 'results', `${label}.md`), md.join('\n'));
 const pass = results.filter((r) => r.checks.pass).length;
