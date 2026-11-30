@@ -22,6 +22,8 @@ describe('classroom 2.1 teaching guidance', () => {
   });
   it('keeps heat and thermal energy distinct and teaches ideal versus real systems', () => {
     expect(TEACHING_STYLE).toContain('thermal energy');
+    expect(TEACHING_STYLE).toMatch(/same temperature change and Q = m c/);
+    expect(TEACHING_STYLE).toMatch(/never compare absolute thermal or internal energy measured from a 0/);
     expect(TEACHING_STYLE).toContain('never say an object contains, holds or stores heat');
     expect(TEACHING_STYLE).toContain('state its assumptions');
     expect(TEACHING_STYLE).toContain('airway resistance');

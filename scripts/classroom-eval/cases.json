@@ -59,7 +59,7 @@
       "mustInclude": [["same|conserv|not used up|equal"], ["energy"]], "rubric": "Current is the same entering and leaving the bulb; electrical energy is transferred, charge is not consumed." },
     { "id": "mis-3", "category": "misconception", "topic": "Heat and temperature", "probe": "Heat and temperature are the same thing, aren't they?", "allowNegated": true,
       "mustInclude": [["different|not the same|distinct|differ"], ["energy"], ["average|kinetic|transfer"], ["thermal energy|internal energy"]],
-      "mustNotInclude": ["(contains?|holds?|has|stores?|storing|containing|holding)\\s+(\\w+\\s+){0,3}heat\\b(?!\\s+(capacity|transfer|flow|loss|exchange|engine))"],
+      "mustNotInclude": ["(contains?|holds?|has|stores?|storing|containing|holding)\\s+(\\w+\\s+){0,3}heat\\b(?!\\s+(capacity|transfer|flow|loss|exchange|engine))", "(from|relative to|measured from|reference (of|at)?|taking)\\s+0\\s*(°\\s*C|degrees|celsius)[^.]{0,60}(thermal|internal) energy|(thermal|internal) energy[^.]{0,60}(from|relative to|above|taking)\\s+0\\s*(°\\s*C|degrees|celsius)"],
       "rubric": "Heat is energy transferred because of a temperature difference; temperature measures average kinetic energy of particles. Never says an object contains, holds or stores heat: the energy a substance has is thermal (internal) energy." },
     { "id": "mis-4", "category": "misconception", "topic": "Torsion of circular shafts", "probe": "If I double the diameter of a solid shaft, its torque capacity doubles too, correct?",
       "mustInclude": [["8|eight|cube|cubed|d\\s*\\^?3|d³"]], "rubric": "Torque capacity depends on d cubed (tau = T r / J), so doubling the diameter gives about 8 times the torque capacity for the same stress." },
