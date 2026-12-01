@@ -77,6 +77,8 @@ model User {
   premiumUntil        DateTime?
   streakCount         Int                  @default(0)
   lastActiveAt        DateTime             @default(now())
+  emailReminders      Boolean              @default(true)
+  lastReminderEmailAt DateTime?
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
   isBanned            Boolean              @default(false)
@@ -90,6 +92,7 @@ model User {
   flashcardDecks      FlashcardDeck[]
   flashcardProgress   FlashcardProgress[]
   flashcardReviewLogs FlashcardReviewLog[]
+  materialReports MaterialReport[]
   leaderboard         LeaderboardEntry?
   marketplaceItems    MarketplaceItem[]
   messagesSent        Message[]            @relation("SentMessages")
@@ -114,6 +117,7 @@ model User {
   askUniLibQueries AskUniLibQuery[]
   isOnline      Boolean   @default(false)
   premiumPayments PremiumPayment[]
+  featureVisits   FeatureVisit[]
   classroomSessions ClassroomSession[]
   classroomUsage ClassroomUsage[]
   classroomAttempts ClassroomAttempt[]
@@ -177,12 +181,14 @@ model StudyMaterial {
   courseId       String?         // NEW — nullable during transition, make required after backfill
   isDeleted      Boolean         @default(false)
   needsReview    Boolean         @default(false)
+  isPastQuestion Boolean         @default(false) // an exam or test paper, used by timed practice
 
   flashcardDecks FlashcardDeck[]
   university     University      @relation(fields: [universityId], references: [id])
   user           User            @relation(fields: [userId], references: [id])
   courseRef      Course?         @relation(fields: [courseId], references: [id])
   classroomDocuments ClassroomDocument[]
+  reports        MaterialReport[]
   
   fileHash                 String?               @db.VarChar(64) // SHA-256 hex digest
   classificationStatus     ClassificationStatus  @default(PENDING)
@@ -201,6 +207,7 @@ model StudyMaterial {
   @@index([fileHash])
   @@index([classificationStatus])
   @@index([universityId, createdAt])
+  @@index([isPastQuestion])
 }
 
 model School {
@@ -965,18 +972,48 @@ model ClassroomTurn {
   @@index([sessionId, createdAt])
 }
 
+// Which sections people open, counted per person per day (admin usage panel). Only the section name is kept.
+model FeatureVisit {
+  id        String   @id @default(uuid())
+  userId    String
+  feature   String
+  day       DateTime @db.Date
+  count     Int      @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, feature, day])
+  @@index([day, feature])
+}
+
 model ClassroomUsage {
   id                String   @id @default(uuid())
   userId            String
   usageDate         DateTime @db.Date
   turnsUsed         Int      @default(0)
   uploadBytesUsed   BigInt   @default(0)
+  speechCharsUsed   Int      @default(0)
+  videoLookupsUsed  Int      @default(0)
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
   user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, usageDate])
   @@index([usageDate])
+}
+
+// Cached YouTube matches for one lesson topic and step, shared by every student so a repeat lookup costs no search quota.
+model ClassroomVideoSuggestion {
+  id         String   @id @default(uuid())
+  queryKey   String   @unique @db.VarChar(64)
+  query      String   @db.VarChar(300)
+  videos     Json
+  hiddenIds  String[]
+  fetchedAt  DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@index([fetchedAt])
 }
 
 // Which announcements and tours a user has seen or dismissed, so a NEW marker or tour never repeats for them.
@@ -1015,4 +1052,27 @@ model ClassroomAttempt {
 
   @@index([assessmentId, userId, createdAt])
   @@index([userId, createdAt])
+}
+
+enum MaterialReportReason {
+  BROKEN_FILE
+  WRONG_COURSE
+  INAPPROPRIATE
+  DUPLICATE
+  OTHER
+}
+
+// A student's report that a material is broken or wrong. One report per student per material.
+model MaterialReport {
+  id         String               @id @default(uuid())
+  materialId String
+  userId     String
+  reason     MaterialReportReason
+  note       String?              @db.VarChar(500)
+  createdAt  DateTime             @default(now())
+  material   StudyMaterial        @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  user       User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([materialId, userId])
+  @@index([materialId])
 }

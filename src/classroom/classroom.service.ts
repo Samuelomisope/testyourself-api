@@ -2,6 +2,7 @@ import {
   BadGatewayException, BadRequestException, ConflictException, Injectable,
   Logger, NotFoundException, ServiceUnavailableException,
 } from '@nestjs/common';
+import { hasPremiumAccess, PREMIUM_SELECT, PremiumSubject } from '../common/premium-access';
 import {
   ClassroomDocumentSource, ClassroomDocumentStatus, ClassroomMode, ClassroomSessionStatus,
   ClassroomSourceMode, ClassroomTurnRequestStatus, ClassroomTurnRole, Prisma,
@@ -841,20 +842,46 @@ export class ClassroomService {
     };
   }
 
-  private isPremium(user: { isPremium?: boolean | null; premiumUntil?: Date | null } | null | undefined) {
-    return !!user?.isPremium && (!user.premiumUntil || user.premiumUntil > new Date());
+  /** A paid plan that has not ended, or an admin account (same limits and features as Premium). */
+  private isPremium(user: PremiumSubject | null | undefined) {
+    return hasPremiumAccess(user);
   }
 
   /** How much of one document is kept: the premium cap when the user has an active premium plan and one is configured. */
   private async textLimit(userId: string) {
-    const user = await this.db.user.findUnique({ where: { id: userId }, select: { isPremium: true, premiumUntil: true } });
+    const user = await this.db.user.findUnique({ where: { id: userId }, select: PREMIUM_SELECT });
     const configured = Number(process.env.CLASSROOM_PREMIUM_MAX_EXTRACTED_CHARS);
     const premiumCap = Number.isSafeInteger(configured) && configured >= 12_000 ? configured : 0;
     return this.isPremium(user) && premiumCap > MAX_TEXT ? premiumCap : MAX_TEXT;
   }
 
+  /** Today's allowance and how much of it is used, so the app can show exact numbers. Read-only. */
+  async usage(userId: string) {
+    const quota = await this.quota(userId);
+    const user = await this.db.user.findUnique({ where: { id: userId }, select: PREMIUM_SELECT });
+    const day = this.todayUtc();
+    const rows = await this.db.$queryRaw<Array<{ turnsUsed: number; uploadBytesUsed: bigint; speechCharsUsed: number }>>`SELECT "turnsUsed", "uploadBytesUsed", "speechCharsUsed" FROM "ClassroomUsage" WHERE "userId" = ${userId} AND "usageDate" = ${day}`;
+    const turnsUsed = Number(rows[0]?.turnsUsed ?? 0);
+    const uploadBytesUsed = Number(rows[0]?.uploadBytesUsed ?? 0);
+    const uploadBytesLimit = Number(quota.uploadBytes);
+    const speechLimit = Number(process.env.CLASSROOM_PREMIUM_DAILY_SPEECH_CHARS);
+    const speechUsed = Number(rows[0]?.speechCharsUsed ?? 0);
+    const premium = this.isPremium(user);
+    return {
+      tier: this.isPremium(user) ? 'PREMIUM' : 'FREE',
+      turns: { used: Math.min(turnsUsed, quota.turns), limit: quota.turns, remaining: Math.max(quota.turns - turnsUsed, 0) },
+      uploads: { usedBytes: uploadBytesUsed, limitBytes: uploadBytesLimit, remainingBytes: Math.max(uploadBytesLimit - uploadBytesUsed, 0) },
+      documentsPerSession: quota.documents,
+      // Server voice: only for Premium and only when the allowance is configured.
+      speech: premium && Number.isSafeInteger(speechLimit) && speechLimit > 0
+        ? { usedChars: Math.min(speechUsed, speechLimit), limitChars: speechLimit, remainingChars: Math.max(speechLimit - speechUsed, 0) }
+        : null,
+      resetsAt: new Date(day.getTime() + 24 * 60 * 60 * 1000).toISOString(),
+    };
+  }
+
   private async quota(userId: string): Promise<Quota> {
-    const user = await this.db.user.findUnique({ where: { id: userId }, select: { isPremium: true, premiumUntil: true } });
+    const user = await this.db.user.findUnique({ where: { id: userId }, select: PREMIUM_SELECT });
     if (!user) throw new NotFoundException('User not found.');
     const premium = this.isPremium(user);
     const tier = premium ? 'PREMIUM' : 'FREE';

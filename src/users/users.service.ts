@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { hasPremiumAccess } from '../common/premium-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { UploadService } from '../upload/upload.service';
 import { BadRequestException } from '@nestjs/common';
@@ -45,8 +46,13 @@ async getRecentActivity(uid: string, type?: string, days = 7) {
     if (!user) return null;
     return {
       ...user,
-      isPremium: user.isPremium && (!user.premiumUntil || user.premiumUntil > new Date()),
+      isPremium: hasPremiumAccess(user),
     };
+  }
+
+  async setEmailReminders(uid: string, enabled: boolean) {
+    const user = await this.prisma.user.update({ where: { id: uid }, data: { emailReminders: enabled }, select: { emailReminders: true } });
+    return { emailReminders: user.emailReminders };
   }
 
   async updateProfile(uid: string, data: {

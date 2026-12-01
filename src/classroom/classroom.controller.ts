@@ -1,6 +1,6 @@
 import {
   BadRequestException, Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe,
-  Patch, Post, Put, Query, UploadedFile, UseGuards, UseInterceptors,
+  Patch, Post, Put, Query, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
@@ -8,10 +8,13 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { AuthUser } from '../common/decorators/current-user.decorator';
 import { validateUploadedFile } from '../common/file-signature';
+import type { Response } from 'express';
 import { ClassroomService } from './classroom.service';
+import { ClassroomVideosService } from './classroom-videos.service';
+import { ClassroomSpeechService } from './speech/classroom-speech.service';
 import {
   CreateClassroomSessionDto, CreateClassroomTurnDto, LinkClassroomMaterialDto,
-  ListClassroomTurnsQueryDto, ResumePositionDto, SubmitAssessmentAttemptDto, UpdateClassroomSessionDto,
+  ListClassroomTurnsQueryDto, ResumePositionDto, SpeechRequestDto, SubmitAssessmentAttemptDto, UpdateClassroomSessionDto,
 } from './classroom.dto';
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -20,10 +23,14 @@ const MIME_TYPES = new Set(['application/pdf', 'application/vnd.openxmlformats-o
 @Controller('classroom')
 @UseGuards(JwtAuthGuard)
 export class ClassroomController {
-  constructor(private readonly classroom: ClassroomService) {}
+  constructor(private readonly classroom: ClassroomService, private readonly speech: ClassroomSpeechService, private readonly videos: ClassroomVideosService) {}
 
   @Post('sessions')
   createSession(@CurrentUser() user: AuthUser, @Body() dto: CreateClassroomSessionDto) { return this.classroom.createSession(user.sub, dto); }
+
+  @Get('usage')
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  usage(@CurrentUser() user: AuthUser) { return this.classroom.usage(user.sub); }
 
   @Get('progress')
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
@@ -68,6 +75,25 @@ export class ClassroomController {
   @Throttle({ default: { limit: 3, ttl: 60_000 } })
   deleteSession(@CurrentUser() user: AuthUser, @Param('sessionId', ParseUUIDPipe) id: string) { return this.classroom.deleteSession(user.sub, id); }
 
+  @Get('sessions/:sessionId/videos')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  videoSuggestions(@CurrentUser() user: AuthUser, @Param('sessionId', ParseUUIDPipe) id: string, @Query('step') step?: string) {
+    return this.videos.suggest(user.sub, id, this.parseStep(step));
+  }
+
+  @Post('sessions/:sessionId/videos/:videoId/report')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  reportVideo(@CurrentUser() user: AuthUser, @Param('sessionId', ParseUUIDPipe) id: string, @Param('videoId') videoId: string, @Query('step') step?: string) {
+    return this.videos.report(user.sub, id, videoId, this.parseStep(step));
+  }
+
+  private parseStep(step?: string) {
+    if (step === undefined) return undefined;
+    const parsed = Number(step);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 50) throw new BadRequestException('Step must be a whole number between 0 and 50.');
+    return parsed;
+  }
+
   @Get('sessions/:sessionId/documents')
   listDocuments(@CurrentUser() user: AuthUser, @Param('sessionId', ParseUUIDPipe) id: string) { return this.classroom.listDocuments(user.sub, id); }
 
@@ -106,4 +132,13 @@ export class ClassroomController {
 
   @Get('sessions/:sessionId/turn-requests/:requestId')
   getTurnRequest(@CurrentUser() user: AuthUser, @Param('sessionId', ParseUUIDPipe) sid: string, @Param('requestId', ParseUUIDPipe) rid: string) { return this.classroom.getTurnRequest(user.sub, sid, rid); }
+
+  @Post('sessions/:sessionId/speech')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 40, ttl: 60_000 } })
+  async speak(@CurrentUser() user: AuthUser, @Param('sessionId', ParseUUIDPipe) sid: string, @Body() dto: SpeechRequestDto, @Res({ passthrough: true }) res: Response) {
+    const result = await this.speech.synthesize(user.sub, sid, dto.text, dto.voice);
+    res.set({ 'Content-Type': result.contentType, 'Cache-Control': 'no-store' });
+    return new StreamableFile(result.audio);
+  }
 }

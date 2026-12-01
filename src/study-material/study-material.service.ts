@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { S3Client, PutObjectCommand, DeleteObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { attachmentDisposition, safeDownloadName } from './content-disposition';
+import { cleanReportNote, REPORT_REASONS, REPORTS_FOR_REVIEW, ReportReason } from './material-search';
 import { v4 as uuidv4 } from 'uuid';
 
 import * as unzipper from 'unzipper';
@@ -24,6 +25,7 @@ const BULK_UPDATE_ALLOWED_FIELDS = [
   'course',
   'isPublic',
   'needsReview',
+  'isPastQuestion',
 ] as const;
 
 function mimeTypeFor(filename: string) {
@@ -118,6 +120,41 @@ export class StudyMaterialService {
       ResponseContentDisposition: attachmentDisposition(safeDownloadName(material.title, material.fileType, key)),
     });
     return { url: await getSignedUrl(this.s3, command, { expiresIn: 3600 }), expiresIn: 3600 };
+  }
+
+  /** Reports a broken or wrong material. One report per student; sending again updates it. Enough distinct reports put the material in the admin needs-review list. */
+  async report(id: string, userId: string, reasonInput: unknown, noteInput: unknown) {
+    if (typeof reasonInput !== 'string' || !(REPORT_REASONS as readonly string[]).includes(reasonInput)) throw new BadRequestException('Choose a valid reason.');
+    const reason = reasonInput as ReportReason;
+    const material = await this.prisma.studyMaterial.findUnique({ where: { id }, select: { id: true, userId: true, isPublic: true, classificationStatus: true } });
+    if (!material || material.classificationStatus === 'DUPLICATE' || (!material.isPublic && material.userId !== userId)) throw new NotFoundException('Study material not found');
+    if (material.userId === userId) throw new BadRequestException('You can edit or delete your own material instead.');
+    const note = cleanReportNote(noteInput);
+    await this.prisma.materialReport.upsert({
+      where: { materialId_userId: { materialId: id, userId } },
+      create: { materialId: id, userId, reason, note },
+      update: { reason, note },
+    });
+    const distinct = await this.prisma.materialReport.count({ where: { materialId: id } });
+    if (distinct >= REPORTS_FOR_REVIEW) await this.prisma.studyMaterial.update({ where: { id }, data: { needsReview: true } });
+    return { ok: true };
+  }
+
+  /** Most opened materials at the person's university, all time, optionally for one course. */
+  async popular(userId: string, universityId: string, courseId?: string, limitInput?: number) {
+    const take = Math.min(20, Math.max(1, Math.trunc(Number(limitInput) || 8)));
+    const rows = await this.prisma.studyMaterial.findMany({
+      where: {
+        universityId, isDeleted: false, classificationStatus: { not: 'DUPLICATE' }, downloadCount: { gt: 0 },
+        ...(courseId && { courseId }),
+        OR: [{ isPublic: true }, { userId }],
+      },
+      orderBy: [{ downloadCount: 'desc' }, { createdAt: 'desc' }],
+      take,
+      omit: { extractedText: true },
+      include: { user: { select: { displayName: true, photoURL: true } }, courseRef: { select: { id: true, code: true, title: true } } },
+    });
+    return Promise.all(rows.map((m) => this.withSignedUrl(m)));
   }
 
   async withSignedUrl(material: any) {
@@ -352,6 +389,7 @@ export class StudyMaterialService {
   course?: string;
   courseId?: string;   // ← new: trust this when the frontend already resolved it
   isPublic?: boolean;
+  isPastQuestion?: boolean;
 }) {
   const fileUrl = await this.uploadToR2(data.fileBuffer, data.originalName, data.fileType);
 
@@ -395,6 +433,7 @@ export class StudyMaterialService {
         course: data.course,
         courseId: courseId ?? undefined,
         isPublic: data.isPublic ?? true,
+        isPastQuestion: data.isPastQuestion ?? false,
         needsReview: !courseId,
       },
       include: {
@@ -434,6 +473,7 @@ async update(id: string, userId: string, data: {
   semester?: string;
   courseId?: string | null;   // ← new: explicit id from the cascade UI; null = user cleared it
   isPublic?: boolean;
+  isPastQuestion?: boolean;
 }) {
   const material = await this.prisma.studyMaterial.findUnique({ where: { id } });
   if (!material) throw new NotFoundException('Study material not found');
@@ -484,6 +524,7 @@ async update(id: string, userId: string, data: {
       ...(data.level !== undefined && { level: data.level }),
       ...(data.semester !== undefined && { semester: data.semester }),
       ...(data.isPublic !== undefined && { isPublic: data.isPublic }),
+      ...(data.isPastQuestion !== undefined && { isPastQuestion: data.isPastQuestion }),
       ...(touchingClassification && { courseId: resolvedCourseId }),
       ...(touchingClassification && { needsReview: !resolvedCourseId }),
     },
