@@ -62,9 +62,9 @@ export class FeatureUsageService {
     const coverageSql = `SELECT MIN("day") AS "firstDay" FROM "FeatureVisit"`;
 
     const [actions, visits, coverage] = await Promise.all([
-      this.db.$queryRawUnsafe<Array<{ feature: string; actions: number; users: number; premiumUsers: number }>>(actionsSql, since),
-      this.db.$queryRawUnsafe<Array<{ feature: string; visits: number; visitors: number; premiumVisitors: number }>>(visitsSql, sinceDay),
-      this.db.$queryRawUnsafe<Array<{ firstDay: Date | null }>>(coverageSql),
+      this.db.$queryRawUnsafe(actionsSql, since) as Promise<Array<{ feature: string; actions: number; users: number; premiumUsers: number }>>,
+      this.db.$queryRawUnsafe(visitsSql, sinceDay) as Promise<Array<{ feature: string; visits: number; visitors: number; premiumVisitors: number }>>,
+      this.db.$queryRawUnsafe(coverageSql) as Promise<Array<{ firstDay: Date | null }>>,
     ]);
 
     const byAction = new Map(actions.map((r) => [r.feature, r]));
