@@ -79,6 +79,11 @@ model User {
   lastActiveAt        DateTime             @default(now())
   emailReminders      Boolean              @default(true)
   lastReminderEmailAt DateTime?
+  // Phone notifications: one switch per kind, plus the time of the last daily reminder push.
+  pushStudyReminders     Boolean   @default(true)
+  pushClassroomReminders Boolean   @default(true)
+  pushAnnouncements      Boolean   @default(true)
+  lastPushReminderAt     DateTime?
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
   isBanned            Boolean              @default(false)
@@ -99,6 +104,7 @@ model User {
   reactions           MessageReaction[]
   notifications       Notification[]
   featuresSeen        UserFeatureSeen[]
+  pushSubscriptions   PushSubscription[]
   reports             Report[]             @relation("ReportedBy")
   reportedItems       Report[]             @relation("ReportedUser")
   reviews             Review[]
@@ -1061,4 +1067,19 @@ model MaterialReport {
 
   @@unique([materialId, userId])
   @@index([materialId])
+}
+
+// One row per phone or browser a student turned notifications on for.
+model PushSubscription {
+  id         String    @id @default(uuid())
+  userId     String
+  endpoint   String    @unique
+  p256dh     String
+  auth       String
+  userAgent  String?
+  createdAt  DateTime  @default(now())
+  lastSentAt DateTime?
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
