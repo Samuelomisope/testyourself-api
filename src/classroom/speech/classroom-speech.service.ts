@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { ClassroomSessionStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { hasPremiumAccess, PREMIUM_SELECT } from '../../common/premium-access';
+import { recordAiUsage } from '../../provider/ai-usage-context';
 import { TTS_PROVIDER } from './tts-provider';
 import type { SpeechResult, TtsProvider, TutorVoice } from './tts-provider';
 
@@ -51,7 +52,9 @@ export class ClassroomSpeechService {
     if (!reserved.length) throw new HttpException('Your voice allowance for today is used up. The browser voice can keep reading.', HttpStatus.TOO_MANY_REQUESTS);
 
     try {
-      return await this.provider.synthesize(text, voice);
+      const result = await this.provider.synthesize(text, voice);
+      recordAiUsage({ task: 'speech', provider: this.provider.name, model: process.env.GROQ_TTS_MODEL || 'canopylabs/orpheus-v1-english', chars: text.length, userId });
+      return result;
     } catch (error) {
       await this.db.$queryRaw`UPDATE "ClassroomUsage" SET "speechCharsUsed" = GREATEST("speechCharsUsed" - ${text.length}, 0), "updatedAt" = NOW() WHERE "userId" = ${userId} AND "usageDate" = ${day} RETURNING "id"`.catch(() => undefined);
       this.logger.warn(`Speech failed (${this.provider.name}): ${(error as Error).message}`);

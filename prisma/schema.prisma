@@ -1076,3 +1076,22 @@ model MaterialReport {
   @@unique([materialId, userId])
   @@index([materialId])
 }
+
+
+// One row per AI call (tokens or voice characters), so the admin tab can show what the AI costs. No foreign key on
+// purpose: deleting a student must not erase what their past usage cost. Holds counts only, never prompts or answers.
+model AiUsageEvent {
+  id           String   @id @default(uuid())
+  createdAt    DateTime @default(now())
+  userId       String?
+  feature      String   @db.VarChar(40)
+  task         String   @db.VarChar(20)
+  provider     String   @db.VarChar(30)
+  model        String   @db.VarChar(120)
+  inputTokens  Int?
+  outputTokens Int?
+  chars        Int?
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+}

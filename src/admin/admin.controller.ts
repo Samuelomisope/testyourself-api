@@ -3,13 +3,14 @@ import {
 } from '@nestjs/common';
 import { AdminService } from './admin.service';
 import { FeatureUsageService } from './feature-usage.service';
+import { AiUsageService } from './ai-usage.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminGuard } from '../auth/admin.guard'; // adjust the path to wherever admin.guard.ts actually lives
 
 @Controller('admin')
 @UseGuards(JwtAuthGuard, AdminGuard)
 export class AdminController {
-  constructor(private readonly adminService: AdminService, private readonly featureUsage: FeatureUsageService) {}
+  constructor(private readonly adminService: AdminService, private readonly featureUsage: FeatureUsageService, private readonly aiUsage: AiUsageService) {}
 
   // ── Stats ────────────────────────────────────────────────────────────────
   @Get('stats')
@@ -27,6 +28,12 @@ export class AdminController {
   @Get('feature-usage')
   async getFeatureUsage(@Query('days') days?: string) {
     return this.featureUsage.report(days);
+  }
+
+  // ── AI cost: what the AI providers cost, by feature, model and student ───
+  @Get('ai-usage')
+  async getAiUsage(@Query('days') days?: string) {
+    return this.aiUsage.report(days);
   }
 
   // ── Users ────────────────────────────────────────────────────────────────
