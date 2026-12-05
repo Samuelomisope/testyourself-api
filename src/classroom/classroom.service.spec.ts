@@ -281,7 +281,8 @@ describe('ClassroomService', () => {
       const prompt = build('No i cant', [], [{ role: 'TUTOR', content: 'Surveying measures positions.', question: 'Can you describe one main branch of surveying?' }], [], { objectives: [], outline: [{ id: 's1', title: 'Intro', summary: '' }, { id: 's2', title: 'Next', summary: '' }], stepIndex: 0, phase: 'ASK' });
       expect(prompt).toContain('[The tutor then asked the student: "Can you describe one main branch of surveying?"]');
       expect(prompt).toContain('treat the message as their reply to it');
-      expect(prompt).toContain('Never ignore their reply or repeat the step from the start');
+      expect(prompt).toContain('do not re-explain the whole step or repeat what was already taught');
+      expect(prompt).toContain('as a university lecturer would in a tutorial');
     });
 
     it('reads the question the tutor asked from the stored response of its turns only', async () => {
