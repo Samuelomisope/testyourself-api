@@ -57,7 +57,7 @@ export class PushReminderService {
     const handled = new Set<string>();
     let study = 0;
     if (work.size) {
-      const users = await this.prisma.user.findMany({ where: { ...baseWhere, id: { in: [...work.keys()] }, pushStudyReminders: true }, select: { id: true } });
+      const users = (await this.prisma.user.findMany({ where: { ...baseWhere, id: { in: [...work.keys()] }, pushStudyReminders: true }, select: { id: true } })) as Array<{ id: string }>;
       const ranked = users.map((u) => work.get(u.id)!).filter(Boolean).sort((a, b) => b.planRemaining + b.dueCards - (a.planRemaining + a.dueCards)).slice(0, remaining);
       for (const candidate of ranked) {
         handled.add(candidate.userId);
@@ -75,7 +75,7 @@ export class PushReminderService {
       });
       const ids = idle.map((r) => r.userId).filter((id) => !handled.has(id));
       if (ids.length) {
-        const users = await this.prisma.user.findMany({ where: { ...baseWhere, id: { in: ids }, pushClassroomReminders: true }, select: { id: true }, take: remaining });
+        const users = (await this.prisma.user.findMany({ where: { ...baseWhere, id: { in: ids }, pushClassroomReminders: true }, select: { id: true }, take: remaining })) as Array<{ id: string }>;
         for (const user of users) if (await this.sendOne(user.id, classroomMessage, now)) classroom++;
       }
     }

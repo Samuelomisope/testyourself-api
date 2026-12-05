@@ -123,10 +123,10 @@ export class PushService implements OnModuleInit {
   /** Admin announcement to everyone who has devices and left announcements on. */
   async announce(payload: PushPayload): Promise<{ users: number; delivered: number }> {
     if (!this.enabled) return { users: 0, delivered: 0 };
-    const users = await this.prisma.user.findMany({
+    const users = (await this.prisma.user.findMany({
       where: { isBanned: false, pushAnnouncements: true, pushSubscriptions: { some: {} } },
       select: { id: true },
-    });
+    })) as Array<{ id: string }>;
     let delivered = 0;
     for (const user of users) delivered += await this.sendToUser(user.id, payload);
     return { users: users.length, delivered };
