@@ -93,7 +93,7 @@ describe('GroqTtsProvider', () => {
     const provider = new GroqTtsProvider(config({ GROQ_API_KEY: 'k' }));
     const out = await provider.synthesize('Hi', 'male');
     const [, init] = fetchMock.mock.calls[0];
-    expect(JSON.parse(init.body)).toEqual({ model: 'canopylabs/orpheus-v1-english', voice: 'troy', input: 'Hi', response_format: 'wav' });
+    expect(JSON.parse(init.body)).toEqual({ model: 'canopylabs/orpheus-v1-english', voice: 'troy', input: '[warm] Hi', response_format: 'wav' });
     expect(init.headers.Authorization).toBe('Bearer k');
     expect(out.audio.length).toBe(3);
     await provider.synthesize('Hi', 'female');
