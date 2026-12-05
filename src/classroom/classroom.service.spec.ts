@@ -277,6 +277,22 @@ describe('ClassroomService', () => {
       expect(prompt.indexOf('Tutor: A limit is')).toBeLessThan(prompt.indexOf('Student question:\ncontinue'));
     });
 
+    it('shows the tutor its own last question so a reply to it is understood as an answer', () => {
+      const prompt = build('No i cant', [], [{ role: 'TUTOR', content: 'Surveying measures positions.', question: 'Can you describe one main branch of surveying?' }], [], { objectives: [], outline: [{ id: 's1', title: 'Intro', summary: '' }, { id: 's2', title: 'Next', summary: '' }], stepIndex: 0, phase: 'ASK' });
+      expect(prompt).toContain('[The tutor then asked the student: "Can you describe one main branch of surveying?"]');
+      expect(prompt).toContain('treat the message as their reply to it');
+      expect(prompt).toContain('Never ignore their reply or repeat the step from the start');
+    });
+
+    it('reads the question the tutor asked from the stored response of its turns only', async () => {
+      db.classroomTurn.findMany.mockResolvedValue([
+        { role: 'TUTOR', content: 'b', response: { followUpQuestion: '  What is a chain?  ' } },
+        { role: 'STUDENT', content: 'a', response: { followUpQuestion: 'ignored' } },
+      ]);
+      const rows = await (service as any).recentHistory('session-a', 5);
+      expect(rows.map((r: any) => r.question)).toEqual([null, 'What is a chain?']);
+    });
+
     it('trims long history turns and omits the section when there is none', () => {
       expect(build('next', [], [{ role: 'TUTOR', content: 'y'.repeat(5000) }])).not.toContain('y'.repeat(601));
       expect(build('next', [])).not.toContain('Earlier in this lesson');
