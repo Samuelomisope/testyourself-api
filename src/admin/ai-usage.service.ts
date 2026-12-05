@@ -9,6 +9,7 @@ const FLUSH_MS = 5_000;
 const MAX_BUFFER = 500;
 const DEFAULT_PRICE_NGN = 2000;
 
+type UserInfo = { id: string; displayName: string | null; email: string | null; isPremium: boolean | null; premiumUntil: Date | null };
 type Row = { userId: string | null; feature: string; task: string; provider: string; model: string; calls: number; inputTokens: number; outputTokens: number; chars: number };
 
 /** Saves one row per AI call (batched, never blocking a request) and turns them into the admin cost report. */
@@ -70,8 +71,8 @@ export class AiUsageService implements OnModuleInit, OnModuleDestroy {
     const daily = (await this.db.$queryRaw`SELECT to_char("createdAt" AT TIME ZONE 'Africa/Lagos', 'YYYY-MM-DD') AS "day", "task", "model", COUNT(*)::int AS "calls", COALESCE(SUM("inputTokens"),0)::bigint AS "inputTokens", COALESCE(SUM("outputTokens"),0)::bigint AS "outputTokens", COALESCE(SUM("chars"),0)::bigint AS "chars" FROM "AiUsageEvent" WHERE "createdAt" >= ${since} GROUP BY 1,2,3 ORDER BY 1`) as Array<Record<string, any>>;
 
     const userIds = [...new Set(rows.map((r) => r.userId).filter((x): x is string => !!x))];
-    const users = userIds.length ? await this.db.user.findMany({ where: { id: { in: userIds } }, select: { id: true, displayName: true, email: true, isPremium: true, premiumUntil: true } }) : [];
-    const info = new Map(users.map((u) => [u.id, u]));
+    const users: UserInfo[] = userIds.length ? ((await this.db.user.findMany({ where: { id: { in: userIds } }, select: { id: true, displayName: true, email: true, isPremium: true, premiumUntil: true } })) as UserInfo[]) : [];
+    const info = new Map<string, UserInfo>(users.map((u): [string, UserInfo] => [u.id, u]));
     const isPremium = (id: string | null) => { const u = id ? info.get(id) : undefined; return !!u && u.isPremium === true && (!u.premiumUntil || u.premiumUntil > new Date()); };
 
     const cost = (r: Pick<Row, 'model' | 'task' | 'inputTokens' | 'outputTokens' | 'chars'>) => costNgn(pricing, r);
