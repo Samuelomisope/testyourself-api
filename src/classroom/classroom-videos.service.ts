@@ -7,7 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 const SEARCH_URL = 'https://www.googleapis.com/youtube/v3/search';
 const VIDEOS_URL = 'https://www.googleapis.com/youtube/v3/videos';
 const CACHE_VIDEOS = 5;
-const MIN_SECONDS = 180;
+const MIN_SECONDS = 300;
 const MAX_SECONDS = 2400;
 const FETCH_TIMEOUT_MS = 8000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -25,6 +25,13 @@ export type VideoResult = {
 };
 
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+
+// UniLib teaches university students. YouTube's relevance ranking happily returns videos made for young children
+// (cartoons, nursery songs, "for kids" channels), so those are dropped by their title and channel name.
+const CHILDREN_CONTENT = /\b(kids?|children|child|toddlers?|preschool(?:ers?)?|kindergarten|nursery|rhymes?|cartoons?|animated?\s+story|abc|phonics|primary\s+school|elementary|grade\s*[1-6]\b|class\s*[1-5]\b|for\s+beginners\s+kids|fun\s+learning|learning\s+for\s+kids|baby|babies|puppet|sing[- ]?along)\b/i;
+export function isChildrenContent(title: string, channel: string): boolean {
+  return CHILDREN_CONTENT.test(`${title} ${channel}`);
+}
 
 function positiveInt(name: string, fallback: number) {
   const parsed = Number(process.env[name]);
@@ -105,7 +112,8 @@ export class ClassroomVideosService {
   private buildQuery(topic: string, outline: unknown, step?: number) {
     const steps = Array.isArray(outline) ? outline : [];
     const title = Number.isInteger(step) && step! >= 0 && step! < steps.length && typeof (steps[step!] as any)?.title === 'string' ? ((steps[step!] as any).title as string) : '';
-    return `${topic.trim()} ${title.trim()} explained lecture`.replace(/\s+/g, ' ').slice(0, 200);
+    // "university lecture" steers towards a lecturer teaching; the minus terms keep out children's channels.
+    return `${topic.trim()} ${title.trim()} university lecture -kids -children -cartoon -nursery`.replace(/\s+/g, ' ').slice(0, 200);
   }
 
   private visible(videos: unknown, hidden: string[], limit: number): LessonVideo[] {
@@ -158,6 +166,7 @@ export class ClassroomVideosService {
         const seconds = parseIsoDuration(item?.contentDetails?.duration);
         if (!item || !item.status?.embeddable || item.status.privacyStatus !== 'public' || item.status.uploadStatus !== 'processed') continue;
         if (seconds < MIN_SECONDS || seconds > MAX_SECONDS) continue;
+        if (isChildrenContent(String(item.snippet?.title ?? ''), String(item.snippet?.channelTitle ?? ''))) continue;
         out.push({ videoId: id, title: String(item.snippet?.title ?? '').slice(0, 160), channel: String(item.snippet?.channelTitle ?? '').slice(0, 80), durationSeconds: seconds });
         if (out.length >= CACHE_VIDEOS) break;
       }
