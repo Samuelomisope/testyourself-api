@@ -1,5 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
-import { ClassroomVideosService, parseIsoDuration } from './classroom-videos.service';
+import { ClassroomVideosService, isChildrenContent, parseIsoDuration } from './classroom-videos.service';
 
 const id = (n: number) => `video${String(n).padStart(6, '0')}`; // 11 chars
 const detail = (n: number, over: any = {}) => ({
@@ -96,6 +96,30 @@ describe('ClassroomVideosService', () => {
     ]);
     const out = await service.suggest('u1', 's1', 0);
     expect(out.videos.map((v) => v.videoId)).toEqual([id(5)]);
+  });
+
+  it('searches for a university lecture and keeps children\'s content out', async () => {
+    db.user.findUnique.mockResolvedValue({ isPremium: true, premiumUntil: null });
+    youtube([
+      detail(1, { snippet: { title: 'What is Surveying? | Learning for Kids', channelTitle: 'Happy Cartoon School' } }),
+      detail(2, { snippet: { title: 'Fundamentals of Surveying - Lecture 1', channelTitle: 'NPTEL' } }),
+      detail(3, { contentDetails: { duration: 'PT4M' }, snippet: { title: 'Surveying in 4 minutes', channelTitle: 'Quick Facts' } }),
+    ]);
+    const out = await service.suggest('u1', 's1', 0);
+    expect(out.videos.map((v) => v.videoId)).toEqual([id(2)]);
+    const searchUrl = String(fetchMock.mock.calls.find(([u]) => String(u).includes('/search'))![0]);
+    const q = new URL(searchUrl).searchParams.get('q')!;
+    expect(q).toContain('university lecture');
+    expect(q).toContain('-kids');
+    expect(q).not.toContain('explained lecture');
+  });
+
+  it('recognises content made for young children', () => {
+    expect(isChildrenContent('ABC Song for Kindergarten', 'Little Stars')).toBe(true);
+    expect(isChildrenContent('Surveying for kids', 'x')).toBe(true);
+    expect(isChildrenContent('Rock Cycle Explained | Grade 3 Science', 'x')).toBe(true);
+    expect(isChildrenContent('Thermodynamics: First Law and Internal Energy', 'MIT OpenCourseWare')).toBe(false);
+    expect(isChildrenContent('Traverse computations | Engineering Surveying', 'Civil Class Lectures')).toBe(false);
   });
 
   it('serves a fresh cache entry without calling YouTube', async () => {
