@@ -1,3 +1,4 @@
+import { CORS_METHODS } from './cors-methods';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
@@ -55,7 +56,7 @@ async function bootstrap() {
     : allowedOrigins;
   app.enableCors({
     origin: corsOrigins,
-    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    methods: CORS_METHODS,
     allowedHeaders: ['Content-Type', 'Authorization'],
     credentials: true,
   });
