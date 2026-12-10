@@ -15,6 +15,6 @@ import { StudyReminderService } from './study-reminder.service';
   ],
   controllers: [EmailController],
   providers: [EmailService, StudyReminderService],
-  exports: [EmailService],
+  exports: [EmailService, StudyReminderService],
 })
 export class EmailModule {}

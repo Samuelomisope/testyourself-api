@@ -36,6 +36,7 @@ import { AIAssistantModule } from './ai-assistant/ai-assistant.module';
 import { ClassificationModule } from './classification/classification.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { NotificationsModule } from './notifications/notifications.module';
+import { PushModule } from './push/push.module';
 import { BillingModule } from './billing/billing.module';
 import { SearchModule } from './search/search.module';
 import { ClassroomModule } from './classroom/classroom.module';
@@ -79,6 +80,7 @@ import { OnboardingModule } from './onboarding/onboarding.module';
     CoursesModule,
     ClassificationModule,
     NotificationsModule,
+    PushModule,
     BillingModule,
     SearchModule,
     ClassroomModule,
