@@ -18,6 +18,7 @@ import { AiModule } from './ai/ai.module';
 import { FeedbackModule } from './feedback/feedback.module';
 import { FlashcardModule } from './flashcard/flashcard.module';
 import { APP_INTERCEPTOR } from '@nestjs/core';
+import { AiUsageInterceptor } from './provider/ai-usage.interceptor';
 import { SignedUrlInterceptor } from './common/signed-url.interceptor';
 import { NovelsModule } from './novels/novels.module';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
@@ -91,6 +92,10 @@ providers: [
     {
       provide: APP_INTERCEPTOR,
       useClass: SignedUrlInterceptor,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: AiUsageInterceptor,
     },
     {
       provide: APP_GUARD,

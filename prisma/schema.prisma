@@ -127,6 +127,7 @@ model User {
   classroomSessions ClassroomSession[]
   classroomUsage ClassroomUsage[]
   classroomAttempts ClassroomAttempt[]
+  classroomMastery ClassroomMastery[]
 }
 
 model PremiumPayment {
@@ -1000,12 +1001,26 @@ model ClassroomUsage {
   turnsUsed         Int      @default(0)
   uploadBytesUsed   BigInt   @default(0)
   speechCharsUsed   Int      @default(0)
+  videoLookupsUsed  Int      @default(0)
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
   user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, usageDate])
   @@index([usageDate])
+}
+
+// Cached YouTube matches for one lesson topic and step, shared by every student so a repeat lookup costs no search quota.
+model ClassroomVideoSuggestion {
+  id         String   @id @default(uuid())
+  queryKey   String   @unique @db.VarChar(64)
+  query      String   @db.VarChar(300)
+  videos     Json
+  hiddenIds  String[]
+  fetchedAt  DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@index([fetchedAt])
 }
 
 // Which announcements and tours a user has seen or dismissed, so a NEW marker or tour never repeats for them.
@@ -1046,6 +1061,26 @@ model ClassroomAttempt {
   @@index([userId, createdAt])
 }
 
+// A running score for one topic and lesson step, built from a student's check-in results.
+// topicKey is a hash of course + topic + step title, so unrelated topics never share a row.
+// Premium lessons use it to adapt; the student can read and delete it at any time. Deleted with the account.
+model ClassroomMastery {
+  id         String   @id @default(uuid())
+  userId     String
+  topicKey   String   @db.VarChar(64)
+  topicLabel String   @db.VarChar(200)
+  courseId   String?
+  score      Int
+  lastScore  Int
+  attempts   Int      @default(1)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, topicKey])
+  @@index([userId, updatedAt])
+}
+
 enum MaterialReportReason {
   BROKEN_FILE
   WRONG_COURSE
@@ -1082,4 +1117,21 @@ model PushSubscription {
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+
+// One row per AI call (tokens or voice characters), so the admin tab can show what the AI costs. No foreign key on
+// purpose: deleting a student must not erase what their past usage cost. Holds counts only, never prompts or answers.
+model AiUsageEvent {
+  id           String   @id @default(uuid())
+  createdAt    DateTime @default(now())
+  userId       String?
+  feature      String   @db.VarChar(40)
+  task         String   @db.VarChar(20)
+  provider     String   @db.VarChar(30)
+  model        String   @db.VarChar(120)
+  inputTokens  Int?
+  outputTokens Int?
+  chars        Int?
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
 }

@@ -1,4 +1,4 @@
-import { buildMarkPrompt, markAttempt, markObjective, parseAssessment, parseMark, publicQuestions, readStoredQuestions, revealResults, StoredQuestion } from './classroom-assessment';
+import { buildAssessmentPrompt, buildMarkPrompt, markAttempt, markObjective, parseAssessment, parseMark, publicQuestions, readStoredQuestions, revealResults, StoredQuestion } from './classroom-assessment';
 
 const mcq = { kind: 'MCQ', prompt: 'Which is a limit law?', options: ['Sum', 'Cube', 'Rotate'], answer: 0, explanation: 'Limits of sums add.' };
 const tf = { kind: 'TRUE_FALSE', prompt: 'Limits are unique.', answer: true, explanation: 'A limit is unique when it exists.' };
@@ -20,10 +20,17 @@ describe('parseAssessment', () => {
     expect(parseAssessment({ questions: [{ ...mcq, answer: 0.5 }, { ...mcq, answer: -1 }, tf] })).toBeNull();
     expect(parseAssessment({ questions: [{ ...mcq, explanation: '' }, tf] })).toBeNull();
   });
-  it('allows at most one SHORT and at most four questions', () => {
+  it('allows at most three SHORT and at most four questions', () => {
     const out = parseAssessment({ questions: [short, short, mcq, tf, mcq, tf] })!;
-    expect(out.filter((q) => q.kind === 'SHORT')).toHaveLength(1);
+    expect(out.filter((q) => q.kind === 'SHORT')).toHaveLength(2);
     expect(out).toHaveLength(4);
+    const many = parseAssessment({ questions: [short, short, short, short, mcq] })!;
+    expect(many.filter((q) => q.kind === 'SHORT')).toHaveLength(3);
+  });
+  it('asks the tutor for typed answers as well as multiple choice', () => {
+    const prompt = buildAssessmentPrompt({ topic: 'Surveying', stepTitle: 'Intro', stepSummary: 's', objectives: [], chunks: [] });
+    expect(prompt).toContain('at least two must be SHORT questions');
+    expect(prompt).toContain('not only pick them');
   });
   it('clamps long text', () => {
     const out = parseAssessment({ questions: [{ ...mcq, prompt: 'p'.repeat(900) }, tf] })!;
