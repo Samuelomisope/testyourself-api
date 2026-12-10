@@ -1117,6 +1117,7 @@ model PushSubscription {
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+}
 
 // One row per AI call (tokens or voice characters), so the admin tab can show what the AI costs. No foreign key on
 // purpose: deleting a student must not erase what their past usage cost. Holds counts only, never prompts or answers.
