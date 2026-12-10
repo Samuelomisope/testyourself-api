@@ -3,7 +3,9 @@ import {
   PLAN_STYLE,
   TEACHING_STYLE,
   checkStyle,
+  planStyle,
   teachingEnabled,
+  teachingStyle,
 } from './classroom-teaching';
 import { buildAssessmentPrompt } from './classroom-assessment';
 
@@ -45,9 +47,11 @@ describe('classroom 2.1 teaching guidance', () => {
     const original = process.env.CLASSROOM_TEACHING_V21;
     try {
       delete process.env.CLASSROOM_TEACHING_V21;
-      expect(buildAssessmentPrompt(input)).not.toContain(CHECK_STYLE);
+      expect(buildAssessmentPrompt({ ...input, premium: true })).not.toContain(CHECK_STYLE);
       process.env.CLASSROOM_TEACHING_V21 = 'true';
-      const prompt = buildAssessmentPrompt(input);
+      expect(buildAssessmentPrompt(input)).not.toContain(CHECK_STYLE); // free student
+      expect(buildAssessmentPrompt({ ...input, premium: false })).not.toContain(CHECK_STYLE);
+      const prompt = buildAssessmentPrompt({ ...input, premium: true });
       expect(prompt).toContain(CHECK_STYLE);
       expect(prompt).toContain('Return ONLY valid JSON');
     } finally {
@@ -60,15 +64,19 @@ describe('classroom 2.1 teaching guidance', () => {
       expect(text).not.toMatch(/"[a-zA-Z]+":/);
   });
 
-  it('is off unless CLASSROOM_TEACHING_V21 is exactly "true"', () => {
-    expect(teachingEnabled({})).toBe(false);
-    expect(teachingEnabled({ CLASSROOM_TEACHING_V21: '1' } as any)).toBe(false);
-    expect(teachingEnabled({ CLASSROOM_TEACHING_V21: 'true' } as any)).toBe(
-      true,
-    );
-    expect(checkStyle({})).toBe('');
-    expect(checkStyle({ CLASSROOM_TEACHING_V21: 'true' } as any)).toBe(
-      CHECK_STYLE,
-    );
+  it('is off unless CLASSROOM_TEACHING_V21 is exactly "true", and only for Premium', () => {
+    const on = { CLASSROOM_TEACHING_V21: 'true' } as any;
+    expect(teachingEnabled(true, {})).toBe(false);
+    expect(teachingEnabled(true, { CLASSROOM_TEACHING_V21: '1' } as any)).toBe(false);
+    expect(teachingEnabled(true, on)).toBe(true);
+    expect(teachingEnabled(false, on)).toBe(false);
+    expect(teachingEnabled(undefined, on)).toBe(false);
+    expect(checkStyle(true, {})).toBe('');
+    expect(checkStyle(true, on)).toBe(CHECK_STYLE);
+    expect(checkStyle(false, on)).toBe('');
+    expect(teachingStyle(false, on)).toBe('');
+    expect(planStyle(false, on)).toBe('');
+    expect(teachingStyle(true, on)).toBe(TEACHING_STYLE);
+    expect(planStyle(true, on)).toBe(PLAN_STYLE);
   });
 });

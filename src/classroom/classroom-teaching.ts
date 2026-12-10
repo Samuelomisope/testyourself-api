@@ -25,13 +25,19 @@ export const CHECK_STYLE =
   'Write each explanation so it teaches: say why the correct answer is right and which common misconception makes the tempting wrong choices wrong. ' +
   'Test understanding, not recall: prefer a short application or calculation to a definition when the subject is numerical.';
 
-/** The guidance is off until CLASSROOM_TEACHING_V21=true is set, so deploying the code changes nothing for students by itself. */
-export function teachingEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.CLASSROOM_TEACHING_V21 === 'true';
+/**
+ * The guidance is off until CLASSROOM_TEACHING_V21=true is set, so deploying the code changes nothing for students by itself.
+ * It is also a Premium feature: free students keep the original lesson style. Premium is read from the database by the caller.
+ */
+export function teachingEnabled(
+  premium = false,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return premium === true && env.CLASSROOM_TEACHING_V21 === 'true';
 }
-export const teachingStyle = (env?: NodeJS.ProcessEnv) =>
-  teachingEnabled(env) ? TEACHING_STYLE : '';
-export const planStyle = (env?: NodeJS.ProcessEnv) =>
-  teachingEnabled(env) ? PLAN_STYLE : '';
-export const checkStyle = (env?: NodeJS.ProcessEnv) =>
-  teachingEnabled(env) ? CHECK_STYLE : '';
+export const teachingStyle = (premium = false, env?: NodeJS.ProcessEnv) =>
+  teachingEnabled(premium, env) ? TEACHING_STYLE : '';
+export const planStyle = (premium = false, env?: NodeJS.ProcessEnv) =>
+  teachingEnabled(premium, env) ? PLAN_STYLE : '';
+export const checkStyle = (premium = false, env?: NodeJS.ProcessEnv) =>
+  teachingEnabled(premium, env) ? CHECK_STYLE : '';
