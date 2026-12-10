@@ -976,11 +976,30 @@ describe('ClassroomService', () => {
   });
 
 
+  it('gives the 2.1 teaching, plan and check-in guidance to Premium students only', () => {
+    const { TEACHING_STYLE, PLAN_STYLE } = require('./classroom-teaching');
+    const original = process.env.CLASSROOM_TEACHING_V21;
+    try {
+      process.env.CLASSROOM_TEACHING_V21 = 'true';
+      const tutor = (premium?: boolean) => (service as any).buildTutorPrompt('q', [], [], [], null, false, null, '', premium);
+      expect(tutor(true)).toContain(TEACHING_STYLE);
+      expect(tutor(false)).not.toContain(TEACHING_STYLE);
+      expect(tutor()).not.toContain(TEACHING_STYLE);
+      expect((service as any).buildPlanPrompt('Limits', [], [], true)).toContain(PLAN_STYLE);
+      expect((service as any).buildPlanPrompt('Limits', [], [], false)).not.toContain(PLAN_STYLE);
+      delete process.env.CLASSROOM_TEACHING_V21;
+      expect(tutor(true)).not.toContain(TEACHING_STYLE);
+    } finally {
+      if (original === undefined) delete process.env.CLASSROOM_TEACHING_V21;
+      else process.env.CLASSROOM_TEACHING_V21 = original;
+    }
+  });
+
   it('uses configured free or active-premium quota values without defaults', async () => {
     db.user.findUnique.mockResolvedValue({ isPremium: false, premiumUntil: null });
-    await expect((service as any).quota('user-a')).resolves.toEqual({ turns: 20, uploadBytes: 1000000n, documents: 3 });
+    await expect((service as any).quota('user-a')).resolves.toEqual({ turns: 20, uploadBytes: 1000000n, documents: 3, premium: false });
     db.user.findUnique.mockResolvedValue({ isPremium: true, premiumUntil: new Date(Date.now() + 60_000) });
-    await expect((service as any).quota('user-a')).resolves.toEqual({ turns: 100, uploadBytes: 5000000n, documents: 10 });
+    await expect((service as any).quota('user-a')).resolves.toEqual({ turns: 100, uploadBytes: 5000000n, documents: 10, premium: true });
     delete process.env.CLASSROOM_FREE_DAILY_TURNS;
     db.user.findUnique.mockResolvedValue({ isPremium: false, premiumUntil: null });
     await expect((service as any).quota('user-a')).rejects.toThrow(/not configured/);
