@@ -32,6 +32,15 @@ export class ClassroomController {
   @Throttle({ default: { limit: 60, ttl: 60_000 } })
   usage(@CurrentUser() user: AuthUser) { return this.classroom.usage(user.sub); }
 
+  /** What the adaptive tutor has stored about the student, and a real delete of it. */
+  @Get('mastery')
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  listMastery(@CurrentUser() user: AuthUser) { return this.classroom.listMastery(user.sub); }
+
+  @Delete('mastery')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  clearMastery(@CurrentUser() user: AuthUser) { return this.classroom.clearMastery(user.sub); }
+
   @Get('progress')
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
   listProgress(@CurrentUser() user: AuthUser, @Query('limit') limit?: string, @Query('before') before?: string) {

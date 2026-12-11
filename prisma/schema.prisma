@@ -79,6 +79,11 @@ model User {
   lastActiveAt        DateTime             @default(now())
   emailReminders      Boolean              @default(true)
   lastReminderEmailAt DateTime?
+  // Phone notifications: one switch per kind, plus the time of the last daily reminder push.
+  pushStudyReminders     Boolean   @default(true)
+  pushClassroomReminders Boolean   @default(true)
+  pushAnnouncements      Boolean   @default(true)
+  lastPushReminderAt     DateTime?
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
   isBanned            Boolean              @default(false)
@@ -99,6 +104,7 @@ model User {
   reactions           MessageReaction[]
   notifications       Notification[]
   featuresSeen        UserFeatureSeen[]
+  pushSubscriptions   PushSubscription[]
   reports             Report[]             @relation("ReportedBy")
   reportedItems       Report[]             @relation("ReportedUser")
   reviews             Review[]
@@ -121,6 +127,7 @@ model User {
   classroomSessions ClassroomSession[]
   classroomUsage ClassroomUsage[]
   classroomAttempts ClassroomAttempt[]
+  classroomMastery ClassroomMastery[]
 }
 
 model PremiumPayment {
@@ -1054,6 +1061,26 @@ model ClassroomAttempt {
   @@index([userId, createdAt])
 }
 
+// A running score for one topic and lesson step, built from a student's check-in results.
+// topicKey is a hash of course + topic + step title, so unrelated topics never share a row.
+// Premium lessons use it to adapt; the student can read and delete it at any time. Deleted with the account.
+model ClassroomMastery {
+  id         String   @id @default(uuid())
+  userId     String
+  topicKey   String   @db.VarChar(64)
+  topicLabel String   @db.VarChar(200)
+  courseId   String?
+  score      Int
+  lastScore  Int
+  attempts   Int      @default(1)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, topicKey])
+  @@index([userId, updatedAt])
+}
+
 enum MaterialReportReason {
   BROKEN_FILE
   WRONG_COURSE
@@ -1075,4 +1102,37 @@ model MaterialReport {
 
   @@unique([materialId, userId])
   @@index([materialId])
+}
+
+// One row per phone or browser a student turned notifications on for.
+model PushSubscription {
+  id         String    @id @default(uuid())
+  userId     String
+  endpoint   String    @unique
+  p256dh     String
+  auth       String
+  userAgent  String?
+  createdAt  DateTime  @default(now())
+  lastSentAt DateTime?
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// One row per AI call (tokens or voice characters), so the admin tab can show what the AI costs. No foreign key on
+// purpose: deleting a student must not erase what their past usage cost. Holds counts only, never prompts or answers.
+model AiUsageEvent {
+  id           String   @id @default(uuid())
+  createdAt    DateTime @default(now())
+  userId       String?
+  feature      String   @db.VarChar(40)
+  task         String   @db.VarChar(20)
+  provider     String   @db.VarChar(30)
+  model        String   @db.VarChar(120)
+  inputTokens  Int?
+  outputTokens Int?
+  chars        Int?
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
 }

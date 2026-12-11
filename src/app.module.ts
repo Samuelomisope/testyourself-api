@@ -18,6 +18,7 @@ import { AiModule } from './ai/ai.module';
 import { FeedbackModule } from './feedback/feedback.module';
 import { FlashcardModule } from './flashcard/flashcard.module';
 import { APP_INTERCEPTOR } from '@nestjs/core';
+import { AiUsageInterceptor } from './provider/ai-usage.interceptor';
 import { SignedUrlInterceptor } from './common/signed-url.interceptor';
 import { NovelsModule } from './novels/novels.module';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
@@ -35,6 +36,7 @@ import { AIAssistantModule } from './ai-assistant/ai-assistant.module';
 import { ClassificationModule } from './classification/classification.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { NotificationsModule } from './notifications/notifications.module';
+import { PushModule } from './push/push.module';
 import { BillingModule } from './billing/billing.module';
 import { SearchModule } from './search/search.module';
 import { ClassroomModule } from './classroom/classroom.module';
@@ -78,6 +80,7 @@ import { OnboardingModule } from './onboarding/onboarding.module';
     CoursesModule,
     ClassificationModule,
     NotificationsModule,
+    PushModule,
     BillingModule,
     SearchModule,
     ClassroomModule,
@@ -89,6 +92,10 @@ providers: [
     {
       provide: APP_INTERCEPTOR,
       useClass: SignedUrlInterceptor,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: AiUsageInterceptor,
     },
     {
       provide: APP_GUARD,

@@ -47,7 +47,8 @@ export class StudyReminderService {
     }
   }
 
-  async findCandidates(now: Date): Promise<ReminderCandidate[]> {
+  /** Who has study-plan tasks left today or flashcards due, before any opt-out or daily-cap rules. */
+  async collectWork(now: Date): Promise<Map<string, ReminderCandidate>> {
     const byUser = new Map<string, ReminderCandidate>();
     const entry = (userId: string) => {
       let c = byUser.get(userId);
@@ -75,7 +76,11 @@ export class StudyReminderService {
 
     const due = await this.prisma.flashcardProgress.groupBy({ by: ['userId'], where: { nextReviewDate: { lte: now } }, _count: { _all: true } });
     for (const row of due) entry(row.userId).dueCards = row._count._all;
+    return byUser;
+  }
 
+  async findCandidates(now: Date): Promise<ReminderCandidate[]> {
+    const byUser = await this.collectWork(now);
     if (!byUser.size) return [];
     const eligible = await this.prisma.user.findMany({
       where: {

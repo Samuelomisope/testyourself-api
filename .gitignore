@@ -62,4 +62,4 @@ firebase-service-account.json
 
 gitleaks-report.json
 
-secrets/
+secrets/scripts/classroom-eval/results/

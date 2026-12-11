@@ -277,6 +277,23 @@ describe('ClassroomService', () => {
       expect(prompt.indexOf('Tutor: A limit is')).toBeLessThan(prompt.indexOf('Student question:\ncontinue'));
     });
 
+    it('shows the tutor its own last question so a reply to it is understood as an answer', () => {
+      const prompt = build('No i cant', [], [{ role: 'TUTOR', content: 'Surveying measures positions.', question: 'Can you describe one main branch of surveying?' }], [], { objectives: [], outline: [{ id: 's1', title: 'Intro', summary: '' }, { id: 's2', title: 'Next', summary: '' }], stepIndex: 0, phase: 'ASK' });
+      expect(prompt).toContain('[The tutor then asked the student: "Can you describe one main branch of surveying?"]');
+      expect(prompt).toContain('treat the message as their reply to it');
+      expect(prompt).toContain('do not re-explain the whole step or repeat what was already taught');
+      expect(prompt).toContain('as a university lecturer would in a tutorial');
+    });
+
+    it('reads the question the tutor asked from the stored response of its turns only', async () => {
+      db.classroomTurn.findMany.mockResolvedValue([
+        { role: 'TUTOR', content: 'b', response: { followUpQuestion: '  What is a chain?  ' } },
+        { role: 'STUDENT', content: 'a', response: { followUpQuestion: 'ignored' } },
+      ]);
+      const rows = await (service as any).recentHistory('session-a', 5);
+      expect(rows.map((r: any) => r.question)).toEqual([null, 'What is a chain?']);
+    });
+
     it('trims long history turns and omits the section when there is none', () => {
       expect(build('next', [], [{ role: 'TUTOR', content: 'y'.repeat(5000) }])).not.toContain('y'.repeat(601));
       expect(build('next', [])).not.toContain('Earlier in this lesson');
@@ -959,11 +976,30 @@ describe('ClassroomService', () => {
   });
 
 
+  it('gives the 2.1 teaching, plan and check-in guidance to Premium students only', () => {
+    const { TEACHING_STYLE, PLAN_STYLE } = require('./classroom-teaching');
+    const original = process.env.CLASSROOM_TEACHING_V21;
+    try {
+      process.env.CLASSROOM_TEACHING_V21 = 'true';
+      const tutor = (premium?: boolean) => (service as any).buildTutorPrompt('q', [], [], [], null, false, null, '', premium);
+      expect(tutor(true)).toContain(TEACHING_STYLE);
+      expect(tutor(false)).not.toContain(TEACHING_STYLE);
+      expect(tutor()).not.toContain(TEACHING_STYLE);
+      expect((service as any).buildPlanPrompt('Limits', [], [], true)).toContain(PLAN_STYLE);
+      expect((service as any).buildPlanPrompt('Limits', [], [], false)).not.toContain(PLAN_STYLE);
+      delete process.env.CLASSROOM_TEACHING_V21;
+      expect(tutor(true)).not.toContain(TEACHING_STYLE);
+    } finally {
+      if (original === undefined) delete process.env.CLASSROOM_TEACHING_V21;
+      else process.env.CLASSROOM_TEACHING_V21 = original;
+    }
+  });
+
   it('uses configured free or active-premium quota values without defaults', async () => {
     db.user.findUnique.mockResolvedValue({ isPremium: false, premiumUntil: null });
-    await expect((service as any).quota('user-a')).resolves.toEqual({ turns: 20, uploadBytes: 1000000n, documents: 3 });
+    await expect((service as any).quota('user-a')).resolves.toEqual({ turns: 20, uploadBytes: 1000000n, documents: 3, premium: false });
     db.user.findUnique.mockResolvedValue({ isPremium: true, premiumUntil: new Date(Date.now() + 60_000) });
-    await expect((service as any).quota('user-a')).resolves.toEqual({ turns: 100, uploadBytes: 5000000n, documents: 10 });
+    await expect((service as any).quota('user-a')).resolves.toEqual({ turns: 100, uploadBytes: 5000000n, documents: 10, premium: true });
     delete process.env.CLASSROOM_FREE_DAILY_TURNS;
     db.user.findUnique.mockResolvedValue({ isPremium: false, premiumUntil: null });
     await expect((service as any).quota('user-a')).rejects.toThrow(/not configured/);
