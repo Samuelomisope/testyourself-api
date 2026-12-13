@@ -404,7 +404,7 @@ export function completionNote(
   if (!taught.length) return '';
   const finalNote =
     final?.finalRequired && !final.finalTaken
-      ? ' The student has not taken the final assessment yet, so do NOT say the lesson is complete: tell them that taking the final assessment (the button under the lesson) is required to complete it.'
+      ? ' The student has not taken the final assessment yet, so do NOT say the lesson is complete: tell them that taking the final assessment (the Final assessment card under the lesson) is required to complete it.'
       : '';
   if (!gaps.length)
     return `Coverage record: every part of every step was taught. You may say the document has been fully covered.${finalNote}`;
