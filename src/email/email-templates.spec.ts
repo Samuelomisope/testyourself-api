@@ -1,5 +1,5 @@
 import { escapeHtml, renderEmailHtml, renderEmailText } from './email-layout';
-import { adminMessageEmail, feedbackNotificationEmail, reEngagementEmail, updateAnnouncementEmail } from './email-templates';
+import { adminMessageEmail, classroomAnnouncementEmail, feedbackNotificationEmail, reEngagementEmail, updateAnnouncementEmail } from './email-templates';
 
 const EVIL = `<img src=x onerror=alert(1)> "quoted" & <script>x</script>`;
 
@@ -60,6 +60,39 @@ describe('email templates', () => {
 
   it('quotes in a URL cannot break out of the href', () => {
     const html = renderEmailHtml({ preheader: '', heading: 'h', paragraphs: [], button: { label: 'x', url: 'https://a.b/"onmouseover="x' } });
+    expect(html).not.toContain('"onmouseover=');
+  });
+
+  it('the classroom announcement has a hero, three steps, two cards, a closing call to action and a text twin', () => {
+    const mail = classroomAnnouncementEmail();
+    expect(mail.subject).toBe('Meet your new AI tutor');
+    expect(mail.html).toContain('Meet your new AI tutor.');
+    expect(mail.html).toContain('How it works');
+    for (const step of ['Choose a topic', 'Choose your materials', 'Start learning']) expect(mail.html).toContain(step);
+    expect(mail.html).toContain('Scientific calculator now available');
+    expect(mail.html).toContain('href="https://unilib.com.ng/classroom"');
+    expect(mail.html).not.toMatch(/<style/i);
+    expect(mail.html).not.toMatch(/display:\s*(flex|grid)/i);
+    expect((mail.html.match(/<h1/g) ?? []).length).toBe(1);
+    expect(mail.text).toContain('1. Choose a topic');
+    expect(mail.text).toContain('Open AI Classroom: https://unilib.com.ng/classroom');
+    expect(mail.text).not.toMatch(/<[a-z]/i);
+  });
+
+  it('section text can never become markup', () => {
+    const html = renderEmailHtml({
+      preheader: '',
+      heading: 'h',
+      paragraphs: [],
+      hero: { eyebrow: EVIL, headline: EVIL, subline: EVIL, tagline: EVIL },
+      sections: [
+        { type: 'steps', title: EVIL, items: [{ title: EVIL, text: EVIL }] },
+        { type: 'card', tag: EVIL, title: EVIL, text: EVIL },
+        { type: 'cta', title: EVIL, text: EVIL, button: { label: EVIL, url: 'https://a.b/"onmouseover="x' } },
+      ],
+    });
+    expect(html).not.toContain('<script');
+    expect(html).not.toContain('<img src=x');
     expect(html).not.toContain('"onmouseover=');
   });
 });
