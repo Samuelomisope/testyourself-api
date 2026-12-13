@@ -136,3 +136,40 @@ export function studyReminderEmail(input: StudyReminderInput): RenderedEmail {
     footerLink: { label: 'Unsubscribe from study reminders', url: input.unsubscribeUrl },
   });
 }
+
+/** The AI Classroom announcement: a bold opening, three steps, what is new and what Premium adds. */
+export function classroomAnnouncementEmail(): RenderedEmail {
+  return build('Meet your new AI tutor', {
+    preheader: 'Learn any topic one step at a time, now with a scientific calculator inside your lessons.',
+    heading: 'Meet your new AI tutor',
+    hero: {
+      eyebrow: 'AI Classroom',
+      headline: 'Meet your new AI tutor.',
+      subline: 'Learn any topic, one step at a time.',
+      tagline: 'Your personal classroom, powered by AI.',
+    },
+    paragraphs: [
+      'Struggling with a topic your lecturer rushed through? UniLib AI Classroom breaks it down into simple, understandable lessons.',
+    ],
+    sections: [
+      {
+        type: 'steps',
+        title: 'How it works',
+        items: [
+          { title: 'Choose a topic', text: 'Tell your AI tutor what you want to learn.' },
+          { title: 'Choose your materials', text: 'Use general knowledge, your notes or UniLib materials.' },
+          { title: 'Start learning', text: 'Follow lessons, listen, ask questions and take check-in quizzes.' },
+        ],
+      },
+      { type: 'card', tag: 'New addition', title: 'Scientific calculator now available', text: 'Perform calculations without leaving your lessons.' },
+      {
+        type: 'card',
+        tone: 'neutral',
+        title: 'Want more from your AI tutor?',
+        text: 'Upgrade to Premium for more tutor turns, higher upload limits, full document lessons, more videos, a natural AI voice and an animated 3D tutor.',
+      },
+      { type: 'cta', title: 'Ready to start learning?', text: 'Your next lesson is just a click away.', button: { label: 'Open AI Classroom', url: `${BRAND.url}/classroom` } },
+    ],
+    note: `If a button does not work, copy this link into your browser: ${BRAND.url}/classroom`,
+  });
+}
