@@ -580,7 +580,7 @@ describe('ClassroomService', () => {
 
     describe('full-coverage plan', () => {
       const premium = { isPremium: true, premiumUntil: new Date(Date.now() + 86_400_000) };
-      const chunkRows = Array.from({ length: 30 }, (_, i) => ({ documentId: 'doc-1', chunkIndex: i, heading: i % 6 === 0 ? `Topic ${i / 6 + 1}` : null, chars: 1500, snippet: `Text of chunk ${i}.`, title: 'notes.pdf' }));
+      const chunkRows = Array.from({ length: 30 }, (_, i) => ({ documentId: 'doc-1', chunkIndex: i, heading: i % 6 === 0 ? `Topic ${i / 6 + 1}` : null, chars: 1500, snippet: `Text of chunk ${i}.`, tail: 'end of chunk.', title: 'notes.pdf' }));
       const setup = (user: any) => {
         db.user.findUnique.mockResolvedValue(user);
         db.$queryRaw.mockImplementation(async (parts: any) => (text(parts).includes('FROM "ClassroomDocumentChunk"') ? chunkRows : [{ id: 'usage' }]));
@@ -590,19 +590,29 @@ describe('ClassroomService', () => {
       };
       afterEach(() => { delete process.env.CLASSROOM_FULL_COVERAGE; });
 
-      it('places every chunk in a step, names them with the model and ends with a revision step', async () => {
+      it('reads the document in order, makes the topics the steps and covers every chunk', async () => {
         process.env.CLASSROOM_FULL_COVERAGE = 'true';
         setup(premium);
-        ai.generate.mockImplementation(async (prompt: string) => ({ text: JSON.stringify({ title: 'Notes', objectives: ['Understand everything'], steps: [...prompt.matchAll(/^(\d+)\. \(/gm)].map((m) => ({ n: Number(m[1]), title: `Named ${m[1]}`, summary: 'S' })) }), isUncertain: false, providerUsed: 'claude', modelUsed: 'm' }));
+        ai.generate.mockImplementation(async (prompt: string) => {
+          const json = prompt.includes('where each topic begins')
+            ? prompt.includes('chunk 1 begins a topic')
+              ? { topics: [{ chunk: 1, title: 'Types of survey', summary: 'The kinds.' }, { chunk: 9, title: 'The theodolite', summary: 'The instrument.' }] }
+              : { topics: [] }
+            : { title: 'Surveying', objectives: ['Understand every topic'] };
+          return { text: JSON.stringify(json), isUncertain: false, providerUsed: 'claude', modelUsed: 'm' };
+        });
         await service.generatePlan('user-a', 'session-a');
         const saved = db.classroomSession.update.mock.calls.at(-1)[0].data;
         const outline = saved.outline as any[];
-        expect(outline[0].title).toBe('Named 1');
+        expect(outline[0].title).toBe('Types of survey (part 1 of 4)');
+        expect(outline[0].summary).toBe('The kinds.');
+        expect(outline[4].title).toBe('The theodolite (part 1 of 11)');
         expect(outline.at(-1).title).toBe('Revision and practice');
-        const covered = outline.flatMap((o) => o.sections ?? []).reduce((n: number, s: any) => n + (s.to - s.from + 1), 0);
+        const covered = outline.flatMap((o) => o.sections ?? []).reduce((n: number, sec: any) => n + (sec.to - sec.from + 1), 0);
         expect(covered).toBe(30);
-        expect(saved.objectives).toEqual(['Understand everything']);
-        expect(ai.generate.mock.calls[0][0]).not.toContain('4 to 8 outline steps');
+        expect(saved.objectives).toEqual(['Understand every topic']);
+        expect(ai.generate).toHaveBeenCalledTimes(3);
+        expect(ai.generate.mock.calls.some(([p]: [string]) => p.includes('4 to 8 outline steps'))).toBe(false);
       });
 
       it('still plans from the headings when the model answers badly', async () => {
@@ -610,9 +620,18 @@ describe('ClassroomService', () => {
         setup(premium);
         ai.generate.mockResolvedValue({ text: 'not json', isUncertain: false, providerUsed: 'claude', modelUsed: 'm' });
         await service.generatePlan('user-a', 'session-a');
-        const outline = db.classroomSession.update.mock.calls.at(-1)[0].data.outline as any[];
-        expect(outline[0].title).toBe('Topic 1');
+        const saved = db.classroomSession.update.mock.calls.at(-1)[0].data;
+        const outline = saved.outline as any[];
+        expect(outline[0].title).toMatch(/^Topic 1/);
         expect(outline.flatMap((o) => o.sections ?? []).reduce((n: number, sec: any) => n + (sec.to - sec.from + 1), 0)).toBe(30);
+        expect(saved.objectives.length).toBeGreaterThanOrEqual(3);
+      });
+
+      it('reports the tutor as unavailable when every reading call fails', async () => {
+        process.env.CLASSROOM_FULL_COVERAGE = 'true';
+        setup(premium);
+        ai.generate.mockResolvedValue({ text: '', isUncertain: false, providerUsed: 'none', modelUsed: '' });
+        await expect(service.generatePlan('user-a', 'session-a')).rejects.toThrow('could not prepare');
       });
 
       it('is not used for free students or when the switch is off', async () => {

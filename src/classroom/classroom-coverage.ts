@@ -10,6 +10,8 @@
  */
 
 export type CoverageChunk = {
+  /** The end of the chunk's text, kept only to help find where topics begin. */
+  tail?: string;
   documentId: string;
   title: string;
   chunkIndex: number;
@@ -452,3 +454,19 @@ export function describeDocumentLimits(rows: DocumentLimitRow[]): string {
     ? `Before teaching, tell the student in two sentences at most: ${parts.join('; ')}. Suggest uploading the missing part or a clearer copy. Then start teaching.`
     : '';
 }
+
+/** Cuts one topic's chunks into parts small enough to teach in one reply. Size only; headings are ignored. */
+export function splitRange(
+  chunks: CoverageChunk[],
+  maxChunks = BASE_CHUNKS_PER_SECTION,
+  maxChars = TARGET_SECTION_CHARS,
+): Section[] {
+  return group(
+    chunks.map((c) => ({ ...c, heading: null })),
+    maxChunks,
+    maxChars,
+    Number.MAX_SAFE_INTEGER,
+  );
+}
+
+export const PART_GROWTH = { chunks: 2, chars: 1.4, maxChunks: MAX_CHUNKS_PER_SECTION, baseChunks: BASE_CHUNKS_PER_SECTION, baseChars: TARGET_SECTION_CHARS };
