@@ -578,6 +578,30 @@ describe('ClassroomService', () => {
       expect(prompt).toContain('in the order they cover it');
     });
 
+    describe('switching a general-knowledge lesson to the student\'s notes', () => {
+      const row = (over: any = {}) => ({ sessionId: 'session-a', source: 'UPLOAD', session: { sourceMode: 'GENERAL', outline: null, ...(over.session ?? {}) }, ...over });
+      const run = async (doc: any) => { db.classroomDocument.findUnique.mockResolvedValue(doc); db.classroomSession.updateMany.mockClear(); await (service as any).useNotesForLesson('doc-1'); };
+
+      it('switches a lesson with no plan to My notes when a document is ready', async () => {
+        await run(row());
+        expect(db.classroomSession.updateMany).toHaveBeenCalledWith({ where: { id: 'session-a', sourceMode: 'GENERAL' }, data: { sourceMode: 'UPLOADED' } });
+      });
+      it('switches to UniLib materials for a library material', async () => {
+        await run(row({ source: 'STUDY_MATERIAL' }));
+        expect(db.classroomSession.updateMany).toHaveBeenCalledWith({ where: { id: 'session-a', sourceMode: 'GENERAL' }, data: { sourceMode: 'LIBRARY' } });
+      });
+      it('leaves a lesson that already has a plan, or already uses notes, alone', async () => {
+        await run(row({ session: { outline: [{ id: 'step-1', title: 'A', summary: '' }] } }));
+        expect(db.classroomSession.updateMany).not.toHaveBeenCalled();
+        await run(row({ session: { sourceMode: 'UPLOADED' } }));
+        expect(db.classroomSession.updateMany).not.toHaveBeenCalled();
+      });
+      it('never fails the upload', async () => {
+        db.classroomDocument.findUnique.mockRejectedValue(new Error('db down'));
+        await expect((service as any).useNotesForLesson('doc-1')).resolves.toBeUndefined();
+      });
+    });
+
     describe('full-coverage plan', () => {
       const premium = { isPremium: true, premiumUntil: new Date(Date.now() + 86_400_000) };
       const chunkRows = Array.from({ length: 30 }, (_, i) => ({ documentId: 'doc-1', chunkIndex: i, heading: i % 6 === 0 ? `Topic ${i / 6 + 1}` : null, chars: 1500, snippet: `Text of chunk ${i}.`, tail: 'end of chunk.', title: 'notes.pdf' }));
