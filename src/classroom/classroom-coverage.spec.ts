@@ -1,0 +1,167 @@
+import {
+  buildNamingPrompt,
+  buildSections,
+  composeSteps,
+  CoverageChunk,
+  coverageEnabled,
+  coversEverything,
+  defaultObjectives,
+  MAX_STEPS,
+  parseNaming,
+  readSections,
+} from './classroom-coverage';
+
+const chunk = (
+  documentId: string,
+  chunkIndex: number,
+  heading: string | null = null,
+  chars = 1500,
+): CoverageChunk => ({
+  documentId,
+  title: documentId,
+  chunkIndex,
+  heading,
+  chars,
+  snippet: `Text of chunk ${chunkIndex}. More words follow.`,
+});
+const doc = (id: string, n: number, headingEvery = 0) =>
+  Array.from({ length: n }, (_, i) =>
+    chunk(
+      id,
+      i,
+      headingEvery && i % headingEvery === 0
+        ? `Topic ${i / headingEvery + 1}`
+        : null,
+    ),
+  );
+
+describe('coverageEnabled', () => {
+  it('needs Premium and the flag', () => {
+    expect(
+      coverageEnabled(true, { CLASSROOM_FULL_COVERAGE: 'true' } as never),
+    ).toBe(true);
+    expect(
+      coverageEnabled(false, { CLASSROOM_FULL_COVERAGE: 'true' } as never),
+    ).toBe(false);
+    expect(coverageEnabled(true, {} as never)).toBe(false);
+    expect(
+      coverageEnabled(true, { CLASSROOM_FULL_COVERAGE: 'yes' } as never),
+    ).toBe(false);
+  });
+});
+
+describe('buildSections', () => {
+  it('places every chunk of a long document in exactly one section, in order', () => {
+    const rows = doc('a', 120, 6);
+    const steps = composeSteps(buildSections(rows), new Map());
+    expect(coversEverything(rows, steps)).toBe(true);
+    const flat = steps.flatMap((s) => s.sections);
+    expect(flat[0].from).toBe(0);
+    expect(flat[flat.length - 1].to).toBe(119);
+    for (let i = 1; i < flat.length; i++)
+      expect(flat[i].from).toBe(flat[i - 1].to + 1);
+  });
+
+  it('covers a document with no headings at all', () => {
+    const rows = doc('a', 37);
+    expect(
+      coversEverything(rows, composeSteps(buildSections(rows), new Map())),
+    ).toBe(true);
+  });
+
+  it('keeps documents apart and covers all of them', () => {
+    const rows = [...doc('a', 14, 4), ...doc('b', 9), ...doc('c', 3)];
+    const sections = buildSections(rows);
+    expect(sections.every((s) => ['a', 'b', 'c'].includes(s.documentId))).toBe(
+      true,
+    );
+    expect(coversEverything(rows, composeSteps(sections, new Map()))).toBe(
+      true,
+    );
+  });
+
+  it('keeps sections small enough to teach from their own text', () => {
+    const sections = buildSections(doc('a', 60));
+    expect(Math.max(...sections.map((s) => s.chunks))).toBeLessThanOrEqual(6);
+  });
+
+  it('makes sections larger instead of dropping the end of a huge document', () => {
+    const rows = doc('a', 900, 3);
+    const sections = buildSections(rows);
+    expect(sections.length).toBeLessThanOrEqual(MAX_STEPS);
+    expect(coversEverything(rows, composeSteps(sections, new Map()))).toBe(
+      true,
+    );
+  });
+
+  it('returns nothing for no text and ignores unusable rows', () => {
+    expect(buildSections([])).toEqual([]);
+    expect(buildSections([{ ...chunk('a', 0), chars: 0 }])).toEqual([]);
+  });
+});
+
+describe('composeSteps', () => {
+  it('uses the model names, falls back to headings, and ends with a revision step', () => {
+    const rows = doc('a', 30, 6);
+    const sections = buildSections(rows);
+    const steps = composeSteps(
+      sections,
+      new Map([[1, { title: 'Named one', summary: 'S1' }]]),
+    );
+    expect(steps[0].title).toBe('Named one');
+    expect(steps[1].title).toBe(sections[1].heading ?? `a - part 2`);
+    expect(steps[steps.length - 1].title).toBe('Revision and practice');
+    expect(steps[steps.length - 1].sections).toEqual([]);
+    expect(new Set(steps.map((s) => s.id)).size).toBe(steps.length);
+  });
+});
+
+describe('parseNaming', () => {
+  it('reads titles by number and ignores junk', () => {
+    const r = parseNaming({
+      title: ' Mining ',
+      objectives: ['a', '', 5],
+      steps: [
+        { n: 1, title: 'One', summary: 's' },
+        { n: 1, title: 'Dup' },
+        { n: 'x', title: 'Bad' },
+        { n: 2 },
+      ],
+    } as never);
+    expect(r.title).toBe('Mining');
+    expect(r.named.size).toBe(1);
+    expect(r.named.get(1)?.title).toBe('One');
+    expect(r.objectives).toEqual(['a']);
+  });
+  it('treats a missing answer as empty', () => {
+    expect(parseNaming(null).named.size).toBe(0);
+  });
+});
+
+describe('prompts and storage', () => {
+  it('numbers every part and asks for the overall title only once', () => {
+    const sections = buildSections(doc('a', 12, 4));
+    const batch = sections.map((section, i) => ({ n: i + 1, section }));
+    const first = buildNamingPrompt('Topic', batch, ['x'], true);
+    expect(first).toContain('"objectives"');
+    expect(first).toContain('1. (');
+    expect(buildNamingPrompt('Topic', batch, ['x'], false)).not.toContain(
+      '"objectives"',
+    );
+  });
+  it('writes fallback objectives from the steps', () => {
+    const steps = composeSteps(buildSections(doc('a', 20, 4)), new Map());
+    expect(defaultObjectives(steps).length).toBeGreaterThanOrEqual(3);
+  });
+  it('reads stored sections defensively', () => {
+    expect(readSections(undefined)).toEqual([]);
+    expect(
+      readSections([
+        { documentId: 'a', from: 2, to: 4 },
+        { documentId: 'a', from: 5, to: 1 },
+        { from: 1, to: 2 },
+        null,
+      ]),
+    ).toEqual([{ documentId: 'a', from: 2, to: 4 }]);
+  });
+});

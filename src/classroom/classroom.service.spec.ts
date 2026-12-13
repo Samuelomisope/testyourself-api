@@ -578,6 +578,63 @@ describe('ClassroomService', () => {
       expect(prompt).toContain('in the order they cover it');
     });
 
+    describe('full-coverage plan', () => {
+      const premium = { isPremium: true, premiumUntil: new Date(Date.now() + 86_400_000) };
+      const chunkRows = Array.from({ length: 30 }, (_, i) => ({ documentId: 'doc-1', chunkIndex: i, heading: i % 6 === 0 ? `Topic ${i / 6 + 1}` : null, chars: 1500, snippet: `Text of chunk ${i}.`, title: 'notes.pdf' }));
+      const setup = (user: any) => {
+        db.user.findUnique.mockResolvedValue(user);
+        db.$queryRaw.mockImplementation(async (parts: any) => (text(parts).includes('FROM "ClassroomDocumentChunk"') ? chunkRows : [{ id: 'usage' }]));
+        db.classroomSession.findFirst.mockResolvedValue(lessonRow({ sourceMode: 'UPLOADED' }));
+        jest.spyOn(service as any, 'retrieveChunks').mockResolvedValue([]);
+        jest.spyOn(service as any, 'documentMap').mockResolvedValue([]);
+      };
+      afterEach(() => { delete process.env.CLASSROOM_FULL_COVERAGE; });
+
+      it('places every chunk in a step, names them with the model and ends with a revision step', async () => {
+        process.env.CLASSROOM_FULL_COVERAGE = 'true';
+        setup(premium);
+        ai.generate.mockImplementation(async (prompt: string) => ({ text: JSON.stringify({ title: 'Notes', objectives: ['Understand everything'], steps: [...prompt.matchAll(/^(\d+)\. \(/gm)].map((m) => ({ n: Number(m[1]), title: `Named ${m[1]}`, summary: 'S' })) }), isUncertain: false, providerUsed: 'claude', modelUsed: 'm' }));
+        await service.generatePlan('user-a', 'session-a');
+        const saved = db.classroomSession.update.mock.calls.at(-1)[0].data;
+        const outline = saved.outline as any[];
+        expect(outline[0].title).toBe('Named 1');
+        expect(outline.at(-1).title).toBe('Revision and practice');
+        const covered = outline.flatMap((o) => o.sections ?? []).reduce((n: number, s: any) => n + (s.to - s.from + 1), 0);
+        expect(covered).toBe(30);
+        expect(saved.objectives).toEqual(['Understand everything']);
+        expect(ai.generate.mock.calls[0][0]).not.toContain('4 to 8 outline steps');
+      });
+
+      it('still plans from the headings when the model answers badly', async () => {
+        process.env.CLASSROOM_FULL_COVERAGE = 'true';
+        setup(premium);
+        ai.generate.mockResolvedValue({ text: 'not json', isUncertain: false, providerUsed: 'claude', modelUsed: 'm' });
+        await service.generatePlan('user-a', 'session-a');
+        const outline = db.classroomSession.update.mock.calls.at(-1)[0].data.outline as any[];
+        expect(outline[0].title).toBe('Topic 1');
+        expect(outline.flatMap((o) => o.sections ?? []).reduce((n: number, sec: any) => n + (sec.to - sec.from + 1), 0)).toBe(30);
+      });
+
+      it('is not used for free students or when the switch is off', async () => {
+        process.env.CLASSROOM_FULL_COVERAGE = 'true';
+        setup({ isPremium: false, premiumUntil: null });
+        aiReturns(planJson);
+        await service.generatePlan('user-a', 'session-a');
+        expect(ai.generate.mock.calls[0][0]).toContain('4 to 8 outline steps');
+        ai.generate.mockClear();
+        delete process.env.CLASSROOM_FULL_COVERAGE;
+        setup(premium);
+        await service.generatePlan('user-a', 'session-a');
+        expect(ai.generate.mock.calls[0][0]).toContain('4 to 8 outline steps');
+      });
+
+      it('keeps the stored step sections when the plan is read back', () => {
+        const plan = (service as any).readPlan({ objectives: ['a'], outline: [{ id: 'step-1', title: 'One', summary: '', sections: [{ documentId: 'doc-1', from: 0, to: 4 }] }, { id: 'step-2', title: 'Two' }] });
+        expect(plan.outline[0].sections).toEqual([{ documentId: 'doc-1', from: 0, to: 4 }]);
+        expect(plan.outline[1].sections).toBeUndefined();
+      });
+    });
+
     it('does not build a document map for a general-knowledge lesson', async () => {
       db.user.findUnique.mockResolvedValue({ isPremium: false, premiumUntil: null });
       db.$queryRaw.mockResolvedValue([{ id: 'usage' }]);
