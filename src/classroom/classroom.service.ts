@@ -18,7 +18,8 @@ import { CreateClassroomSessionDto, CreateClassroomTurnDto, LinkClassroomMateria
 import { adaptiveEnabled, classify, guidanceFor, nextScore, NEW_WEIGHT, percent, recordsFor, topicKey, topicLabel } from './classroom-mastery';
 import { AttemptRow, stepTitle, summarizeLesson, summarizeSteps } from './classroom-progress';
 import { COVERAGE_LIMITS, CoverageMode, coverageStyle, planStyle, teachingStyle } from './classroom-teaching';
-import { buildNamingPrompt, buildSections, completionNote, composeSteps, CoverageChunk, coverageEnabled, defaultObjectives, describeDocumentLimits, mapLimit, mergeLessons, NAMING_BATCH, parseNaming, readCoverage, readSections, SectionRef, StepCoverage, uncoveredChunks, withStepCoverage } from './classroom-coverage';
+import { batchTopicChunks, buildObjectivesPrompt, buildTopicPrompt, buildTopics, headingStarts, parseTopicStarts, TopicChunk, topicSteps, TopicStart } from './classroom-topics';
+import { completionNote, coverageEnabled, defaultObjectives, describeDocumentLimits, mapLimit, mergeLessons, parseNaming, readCoverage, readSections, SectionRef, StepCoverage, uncoveredChunks, withStepCoverage } from './classroom-coverage';
 import { assembleFinal, buildFinalMarkPrompt, buildFinalPrompt, FINAL_STEP_INDEX, FinalQuestion, finalSize, markFinal, MIN_FINAL_QUESTIONS, Part, parseFinal, parseFinalMarks, planTargets, publicFinalQuestions, readFinalQuestions, revealFinal, reviseList, splitTargets } from './classroom-final';
 import { buildAssessmentPrompt, buildMarkPrompt, markAttempt, parseAssessment, parseMark, publicQuestions, readStoredQuestions, revealResults, Response, StoredQuestion } from './classroom-assessment';
 
@@ -909,42 +910,48 @@ export class ClassroomService {
   }
 
   /**
-   * Full-coverage plan: every stored chunk of every ready document goes into one section, each section becomes a step, and the model
-   * only names them. A naming batch that fails keeps the document's own headings, so the plan still exists and still covers everything.
-   * Returns null when there is no document text to cover.
+   * Full-coverage plan, topic first: the model reads the documents in order and says where each topic begins, the topics become the
+   * steps (a long topic is cut into parts so each part fits one reply), and every stored chunk lands in exactly one step. A batch the
+   * model cannot read falls back to the document's own headings. Returns null when there is no document text to cover.
    */
   private async coveragePlan(userId: string, sessionId: string, topic: string): Promise<GeneratedPlan | null> {
     const scope = this.chunkScope(userId, sessionId, []);
     const raw = ((await this.db.$queryRaw(Prisma.sql`
-      SELECT c."documentId", c."chunkIndex", c."heading", length(c."text") AS "chars", left(c."text", 400) AS "snippet", d."originalName" AS "title"
+      SELECT c."documentId", c."chunkIndex", c."heading", length(c."text") AS "chars", left(c."text", 450) AS "snippet", right(c."text", 250) AS "tail", d."originalName" AS "title"
       ${scope}
       ORDER BY d."createdAt" ASC, d."id" ASC, c."chunkIndex" ASC
       LIMIT 3000
     `)) as Array<Record<string, unknown>>) ?? [];
-    const rows: CoverageChunk[] = raw.map((r) => ({ documentId: String(r.documentId), title: String(r.title ?? 'Document'), chunkIndex: Number(r.chunkIndex), heading: r.heading ? String(r.heading).slice(0, 100) : null, chars: Number(r.chars), snippet: String(r.snippet ?? '') }));
-    const sections = buildSections(rows);
-    if (!sections.length) return null;
-    const overview = sections.map((s) => s.heading ?? `${s.title}, part ${s.from + 1}`).slice(0, 120);
-    const numbered = sections.map((section, i) => ({ n: i + 1, section }));
-    const batches: typeof numbered[] = [];
-    for (let i = 0; i < numbered.length; i += NAMING_BATCH) batches.push(numbered.slice(i, i + NAMING_BATCH));
-    const results = await mapLimit(batches, 3, async (batch, index) => {
+    const rows: TopicChunk[] = raw.map((r) => ({ documentId: String(r.documentId), title: String(r.title ?? 'Document'), chunkIndex: Number(r.chunkIndex), heading: r.heading ? String(r.heading).slice(0, 100) : null, chars: Number(r.chars), snippet: String(r.snippet ?? ''), tail: String(r.tail ?? '') })).filter((r) => Number.isInteger(r.chunkIndex) && r.chars > 0);
+    if (!rows.length) return null;
+    const batches = batchTopicChunks(rows);
+    const firstChunk = new Map<string, number>();
+    for (const r of rows) if (!firstChunk.has(r.documentId)) firstChunk.set(r.documentId, r.chunkIndex);
+    const reads = await mapLimit(batches, 4, async (batch) => {
+      const opening = batch[0].chunkIndex === firstChunk.get(batch[0].documentId);
       try {
-        const generated = await this.ai.generate(buildNamingPrompt(topic, batch, overview, index === 0));
-        if (generated.providerUsed === 'none') return { unavailable: true, parsed: parseNaming(null) };
-        return { unavailable: false, parsed: parseNaming(this.extractJson(generated.text)) };
+        const generated = await this.ai.generate(buildTopicPrompt(topic, batch, opening));
+        if (generated.providerUsed === 'none') return { down: true, starts: headingStarts(batch) };
+        const starts = parseTopicStarts(this.extractJson(generated.text), batch);
+        return starts ? { down: false, starts } : { down: false, starts: headingStarts(batch) };
       } catch (error) {
-        this.logger.warn(`Classroom coverage naming failed: ${this.safeError(error)}`);
-        return { unavailable: true, parsed: parseNaming(null) };
+        this.logger.warn(`Classroom topic reading failed: ${this.safeError(error)}`);
+        return { down: true, starts: headingStarts(batch) };
       }
     });
     // If the tutor was unavailable for every batch, report that instead of returning a plan made only of headings.
-    if (results.every((r) => r.unavailable)) throw new BadGatewayException('The tutor is unavailable right now.');
-    const named = new Map<number, { title: string; summary: string }>();
-    for (const r of results) for (const [n, v] of r.parsed.named) named.set(n, v);
-    const steps = composeSteps(sections, named);
-    const first = results[0].parsed;
-    return { title: first.title, objectives: first.objectives.length ? first.objectives : defaultObjectives(steps), outline: steps };
+    if (reads.every((r) => r.down)) throw new BadGatewayException('The tutor is unavailable right now.');
+    const starts = new Map<string, TopicStart>();
+    batches.forEach((batch, i) => { for (const st of reads[i].starts) starts.set(`${batch[0].documentId}:${st.chunkIndex}`, st); });
+    const steps = topicSteps(buildTopics(rows, starts));
+    let heading: { title: string | null; objectives: string[] } = { title: null, objectives: [] };
+    try {
+      const generated = await this.ai.generate(buildObjectivesPrompt(topic, steps.slice(0, -1).map((x) => x.title)));
+      if (generated.providerUsed !== 'none') { const parsed = parseNaming(this.extractJson(generated.text)); heading = { title: parsed.title, objectives: parsed.objectives }; }
+    } catch (error) {
+      this.logger.warn(`Classroom objectives skipped: ${this.safeError(error)}`);
+    }
+    return { title: heading.title, objectives: heading.objectives.length ? heading.objectives : defaultObjectives(steps), outline: steps };
   }
 
   /** Short samples taken in order from the whole of each ready document, so the plan reflects everything it covers. */
