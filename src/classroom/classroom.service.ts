@@ -18,6 +18,7 @@ import { CreateClassroomSessionDto, CreateClassroomTurnDto, LinkClassroomMateria
 import { adaptiveEnabled, classify, guidanceFor, nextScore, NEW_WEIGHT, percent, recordsFor, topicKey, topicLabel } from './classroom-mastery';
 import { AttemptRow, stepTitle, summarizeLesson, summarizeSteps } from './classroom-progress';
 import { planStyle, teachingStyle } from './classroom-teaching';
+import { buildNamingPrompt, buildSections, composeSteps, CoverageChunk, coverageEnabled, defaultObjectives, NAMING_BATCH, parseNaming, readSections, SectionRef } from './classroom-coverage';
 import { buildAssessmentPrompt, buildMarkPrompt, markAttempt, parseAssessment, parseMark, publicQuestions, readStoredQuestions, revealResults, Response, StoredQuestion } from './classroom-assessment';
 
 const FOLDER = 'classroom';
@@ -50,7 +51,7 @@ type UnavailableDocument = { originalName: string; status: ClassroomDocumentStat
 type ChunkRow = { documentId: string; title: string; chunkIndex: number; text: string; heading?: string | null };
 type MapEntry = { title: string; chunkIndex: number; heading: string | null; text: string };
 const MAX_ATTEMPTS_PER_ASSESSMENT = 20;
-type PlanStep = { id: string; title: string; summary: string };
+type PlanStep = { id: string; title: string; summary: string; sections?: SectionRef[] };
 /** The saved position as the client sees it, or null when none is saved or the stored value is not one we wrote. */
 export function presentResume(value: unknown, updatedAt: Date | null) {
   const v = value as { v?: unknown; stepIndex?: unknown; eventId?: unknown; boardPage?: unknown } | null;
@@ -312,11 +313,17 @@ export class ClassroomService {
     if (!reserved) return this.getSession(userId, sessionId);
     try {
       const useNotes = session.sourceMode !== ClassroomSourceMode.GENERAL;
-      const chunks = useNotes ? await this.retrieveChunks(userId, sessionId, [], session.topic) : [];
-      const map = useNotes ? await this.documentMap(userId, sessionId) : [];
-      const generated = await this.ai.generate(this.buildPlanPrompt(session.topic, chunks, map, quota.premium));
-      if (generated.providerUsed === 'none') throw new BadGatewayException('The tutor is unavailable right now.');
-      const plan = this.parsePlan(generated.text);
+      // Premium with CLASSROOM_FULL_COVERAGE=true: a plan that places every part of the documents in a step. Falls back to the normal plan when there is nothing to cover.
+      const covered = useNotes && coverageEnabled(quota.premium) ? await this.coveragePlan(userId, sessionId, session.topic) : null;
+      let plan: GeneratedPlan;
+      if (covered) plan = covered;
+      else {
+        const chunks = useNotes ? await this.retrieveChunks(userId, sessionId, [], session.topic) : [];
+        const map = useNotes ? await this.documentMap(userId, sessionId) : [];
+        const generated = await this.ai.generate(this.buildPlanPrompt(session.topic, chunks, map, quota.premium));
+        if (generated.providerUsed === 'none') throw new BadGatewayException('The tutor is unavailable right now.');
+        plan = this.parsePlan(generated.text);
+      }
       await this.db.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "ClassroomSession" WHERE "id" = ${sessionId} AND "userId" = ${userId} FOR UPDATE`;
         const current = await tx.classroomSession.findFirst({ where: { id: sessionId, userId } });
@@ -693,6 +700,45 @@ export class ClassroomService {
     return `${step?.title ?? ''} ${topic} ${step?.summary ?? ''}`.trim();
   }
 
+  /**
+   * Full-coverage plan: every stored chunk of every ready document goes into one section, each section becomes a step, and the model
+   * only names them. A naming batch that fails keeps the document's own headings, so the plan still exists and still covers everything.
+   * Returns null when there is no document text to cover.
+   */
+  private async coveragePlan(userId: string, sessionId: string, topic: string): Promise<GeneratedPlan | null> {
+    const scope = this.chunkScope(userId, sessionId, []);
+    const raw = ((await this.db.$queryRaw(Prisma.sql`
+      SELECT c."documentId", c."chunkIndex", c."heading", length(c."text") AS "chars", left(c."text", 400) AS "snippet", d."originalName" AS "title"
+      ${scope}
+      ORDER BY d."createdAt" ASC, d."id" ASC, c."chunkIndex" ASC
+      LIMIT 3000
+    `)) as Array<Record<string, unknown>>) ?? [];
+    const rows: CoverageChunk[] = raw.map((r) => ({ documentId: String(r.documentId), title: String(r.title ?? 'Document'), chunkIndex: Number(r.chunkIndex), heading: r.heading ? String(r.heading).slice(0, 100) : null, chars: Number(r.chars), snippet: String(r.snippet ?? '') }));
+    const sections = buildSections(rows);
+    if (!sections.length) return null;
+    const overview = sections.map((s) => s.heading ?? `${s.title}, part ${s.from + 1}`).slice(0, 120);
+    const numbered = sections.map((section, i) => ({ n: i + 1, section }));
+    const batches: typeof numbered[] = [];
+    for (let i = 0; i < numbered.length; i += NAMING_BATCH) batches.push(numbered.slice(i, i + NAMING_BATCH));
+    const results = await Promise.all(batches.map(async (batch, index) => {
+      try {
+        const generated = await this.ai.generate(buildNamingPrompt(topic, batch, overview, index === 0));
+        if (generated.providerUsed === 'none') return { unavailable: true, parsed: parseNaming(null) };
+        return { unavailable: false, parsed: parseNaming(this.extractJson(generated.text)) };
+      } catch (error) {
+        this.logger.warn(`Classroom coverage naming failed: ${this.safeError(error)}`);
+        return { unavailable: true, parsed: parseNaming(null) };
+      }
+    }));
+    // If the tutor was unavailable for every batch, report that instead of returning a plan made only of headings.
+    if (results.every((r) => r.unavailable)) throw new BadGatewayException('The tutor is unavailable right now.');
+    const named = new Map<number, { title: string; summary: string }>();
+    for (const r of results) for (const [n, v] of r.parsed.named) named.set(n, v);
+    const steps = composeSteps(sections, named);
+    const first = results[0].parsed;
+    return { title: first.title, objectives: first.objectives.length ? first.objectives : defaultObjectives(steps), outline: steps };
+  }
+
   /** Short samples taken in order from the whole of each ready document, so the plan reflects everything it covers. */
   private async documentMap(userId: string, sessionId: string): Promise<MapEntry[]> {
     const scope = this.chunkScope(userId, sessionId, []);
@@ -826,7 +872,8 @@ export class ClassroomService {
   private readPlan(row: { objectives?: Prisma.JsonValue | null; outline?: Prisma.JsonValue | null }): StoredPlan | null {
     const outline = (Array.isArray(row.outline) ? row.outline as unknown[] : []).flatMap((item, i): PlanStep[] => {
       const o = item as Record<string, unknown> | null;
-      return o && typeof o.title === 'string' && o.title ? [{ id: typeof o.id === 'string' && o.id ? o.id : `step-${i + 1}`, title: o.title, summary: typeof o.summary === 'string' ? o.summary : '' }] : [];
+      const sections = readSections(o?.sections);
+      return o && typeof o.title === 'string' && o.title ? [{ id: typeof o.id === 'string' && o.id ? o.id : `step-${i + 1}`, title: o.title, summary: typeof o.summary === 'string' ? o.summary : '', ...(sections.length ? { sections } : {}) }] : [];
     });
     if (!outline.length) return null;
     const objectives = (Array.isArray(row.objectives) ? row.objectives as unknown[] : []).filter((x): x is string => typeof x === 'string' && x.length > 0);
