@@ -1,4 +1,7 @@
 import {
+  mapLimit,
+  mergeLessons,
+  uncoveredChunks,
   buildNamingPrompt,
   buildSections,
   composeSteps,
@@ -163,5 +166,65 @@ describe('prompts and storage', () => {
         null,
       ]),
     ).toEqual([{ documentId: 'a', from: 2, to: 4 }]);
+  });
+});
+
+describe('catch-up helpers', () => {
+  it('finds chunks the answer did not cite', () => {
+    const supplied = [
+      { documentId: 'a', chunkIndex: 4 },
+      { documentId: 'a', chunkIndex: 5 },
+      { documentId: 'b', chunkIndex: 4 },
+    ];
+    expect(
+      uncoveredChunks(supplied, [{ documentId: 'a', chunkIndex: 4 }]),
+    ).toEqual([
+      { documentId: 'a', chunkIndex: 5 },
+      { documentId: 'b', chunkIndex: 4 },
+    ]);
+    expect(uncoveredChunks(supplied, supplied)).toEqual([]);
+  });
+
+  it('merges a catch-up answer after the first, renumbering and keeping the later question', () => {
+    const first = {
+      summary: 'one',
+      steps: [{ id: 'x', title: 'A' }],
+      examples: [1],
+      followUpQuestion: 'Q1',
+      sources: [{ documentId: 'a', chunkIndex: 4 }],
+    };
+    const extra = {
+      summary: 'two',
+      steps: [{ id: 'x', title: 'B' }],
+      examples: [2],
+      followUpQuestion: null,
+      sources: [
+        { documentId: 'a', chunkIndex: 4 },
+        { documentId: 'a', chunkIndex: 5 },
+      ],
+    };
+    const merged = mergeLessons(first, extra);
+    expect(merged.summary).toBe('one');
+    expect(merged.steps.map((s) => [s.id, s.title])).toEqual([
+      ['step-1', 'A'],
+      ['step-2', 'B'],
+    ]);
+    expect(merged.examples).toEqual([1, 2]);
+    expect(merged.followUpQuestion).toBe('Q1');
+    expect(merged.sources).toHaveLength(2);
+  });
+
+  it('runs at most the given number of tasks at once and keeps the order', async () => {
+    let running = 0;
+    let peak = 0;
+    const out = await mapLimit([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+      return n * 2;
+    });
+    expect(out).toEqual([2, 4, 6, 8, 10, 12, 14]);
+    expect(peak).toBeLessThanOrEqual(3);
   });
 });

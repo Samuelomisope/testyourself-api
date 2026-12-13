@@ -36,12 +36,12 @@ export type CoverageStep = {
 };
 
 /** A section is cut at a heading change once it has at least this much text. */
-const MIN_SECTION_CHARS = 2_500;
+const MIN_SECTION_CHARS = 1_500;
 /** A section never grows past this much text, so one step can always be taught from its own text. */
-const TARGET_SECTION_CHARS = 6_500;
+const TARGET_SECTION_CHARS = 3_400;
 /** Normal bound on chunks per section. It is raised only when a very long document would otherwise exceed MAX_STEPS. */
-const BASE_CHUNKS_PER_SECTION = 5;
-export const MAX_STEPS = 80;
+const BASE_CHUNKS_PER_SECTION = 2;
+export const MAX_STEPS = 150;
 const MAX_CHUNKS_PER_SECTION = 40;
 
 export function coverageEnabled(
@@ -275,4 +275,75 @@ export function readSections(value: unknown): SectionRef[] {
         ]
       : [];
   });
+}
+
+/** The chunks one step is meant to teach, as (document, chunk number) pairs. */
+export type ChunkKey = { documentId: string; chunkIndex: number };
+
+/** Chunks the tutor's answer did not cite. A chunk counts as taught only when the answer cites it. */
+export function uncoveredChunks<T extends ChunkKey>(
+  supplied: T[],
+  cited: Array<Partial<ChunkKey>>,
+): T[] {
+  const seen = new Set(cited.map((c) => `${c.documentId}:${c.chunkIndex}`));
+  return supplied.filter((c) => !seen.has(`${c.documentId}:${c.chunkIndex}`));
+}
+
+type MergeableLesson = {
+  summary: string;
+  steps: Array<{ id: string; [k: string]: unknown }>;
+  examples: unknown[];
+  followUpQuestion: string | null;
+  sources: Array<Partial<ChunkKey>>;
+};
+
+const MAX_MERGED_STEPS = 12;
+const MAX_MERGED_EXAMPLES = 5;
+
+/**
+ * Adds the catch-up answer to the first one. The first answer's summary stays, the later answer's check question wins (it is the
+ * last thing the student was taught), and the lists are joined and renumbered. Nothing from the first answer is changed.
+ */
+export function mergeLessons<T extends MergeableLesson>(first: T, extra: T): T {
+  const steps = [...first.steps, ...extra.steps]
+    .slice(0, MAX_MERGED_STEPS)
+    .map((s, i) => ({ ...s, id: `step-${i + 1}` }));
+  const sources = [...first.sources];
+  for (const s of extra.sources)
+    if (
+      !sources.some(
+        (x) => x.documentId === s.documentId && x.chunkIndex === s.chunkIndex,
+      )
+    )
+      sources.push(s);
+  return {
+    ...first,
+    steps,
+    examples: [...first.examples, ...extra.examples].slice(
+      0,
+      MAX_MERGED_EXAMPLES,
+    ),
+    followUpQuestion: extra.followUpQuestion ?? first.followUpQuestion,
+    sources,
+  };
+}
+
+/** Runs at most `limit` tasks at the same time, keeping the results in order. Used so naming a long document does not fire every call at once. */
+export async function mapLimit<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, worker),
+  );
+  return out;
 }
