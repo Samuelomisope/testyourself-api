@@ -692,10 +692,10 @@ describe('ClassroomService', () => {
     });
 
     describe('plan-aware turns', () => {
-      const runTurn = async ({ session = {}, history = [] as any[], action, boardRef }: { session?: any; history?: any[]; action?: 'ASK' | 'CONTINUE'; boardRef?: { turnId: string; eventId: string } }) => {
+      const runTurn = async ({ session = {}, history = [] as any[], action, boardRef, user = { isPremium: false, premiumUntil: null } as any, before }: { session?: any; history?: any[]; action?: 'ASK' | 'CONTINUE'; boardRef?: { turnId: string; eventId: string }; user?: any; before?: () => void }) => {
         let requestId = '';
         const base = lessonRow({ activeTurnRequestId: null, turnLeaseExpiresAt: null, turnLeaseVersion: 0, nextTurnSequence: 0, outline: threeSteps, objectives: ['Define a limit'], ...session });
-        db.user.findUnique.mockResolvedValue({ isPremium: false, premiumUntil: null });
+        db.user.findUnique.mockResolvedValue(user);
         db.classroomSession.findFirst.mockImplementation(async () => (requestId ? { ...base, activeTurnRequestId: requestId, turnLeaseVersion: 1, nextTurnSequence: 1 } : base));
         db.classroomTurnRequest.findUnique.mockResolvedValue(null);
         db.classroomTurnRequest.create.mockImplementation(async ({ data }: any) => { requestId = data.id; return { ...data, createdAt: new Date() }; });
@@ -704,12 +704,74 @@ describe('ClassroomService', () => {
         db.classroomTurn.findMany.mockResolvedValue(history);
         db.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'usage' }]).mockResolvedValue([]);
         aiReturns(JSON.stringify({ summary: 's', steps: [], examples: [] }));
+        before?.();
         await service.createTurn('user-a', 'session-a', { message: 'next please', idempotencyKey: 'turn-key-123456', ...(action ? { action } : {}), ...(boardRef ? { boardRef } : {}) });
         const completion = db.classroomSession.update.mock.calls.map(([arg]: any) => arg.data).find((data: any) => data.activeTurnRequestId === null);
         const tutor = db.classroomTurn.create.mock.calls.map(([arg]: any) => arg.data).find((data: any) => data.role === 'TUTOR');
         return { prompt: ai.generate.mock.calls[0][0] as string, completion, tutor };
       };
       const earlier = [{ role: 'TUTOR', content: 'Taught the previous step' }, { role: 'STUDENT', content: 'ok' }]; // newest first, as the query returns them
+
+      describe('full-coverage teaching', () => {
+        const premium = { isPremium: true, premiumUntil: new Date(Date.now() + 86_400_000) };
+        const sectioned = [
+          { id: 'step-1', title: 'Rock mass', summary: 'Intro.', sections: [{ documentId: 'doc-1', from: 4, to: 5 }] },
+          { id: 'step-2', title: 'Support design', summary: 'Bolts.', sections: [{ documentId: 'doc-1', from: 6, to: 7 }] },
+          { id: 'step-3', title: 'Revision and practice', summary: 'Recap.' },
+        ];
+        const rows = (...idx: number[]) => idx.map((i) => ({ documentId: 'doc-1', title: 'notes.pdf', chunkIndex: i, heading: `H${i}`, text: `Chunk ${i} text about bolting.` }));
+        afterEach(() => { delete process.env.CLASSROOM_FULL_COVERAGE; });
+
+        it('teaches a step from all of its own text and uses the coverage rules and limits', async () => {
+          process.env.CLASSROOM_FULL_COVERAGE = 'true';
+          const own = jest.spyOn(service as any, 'stepChunks').mockResolvedValue(rows(4, 5));
+          const search = jest.spyOn(service as any, 'searchChunks');
+          const { prompt } = await runTurn({ session: { outline: sectioned }, user: premium });
+          expect(own).toHaveBeenCalledWith('user-a', 'session-a', sectioned[0].sections);
+          expect(search).not.toHaveBeenCalled();
+          expect(prompt).toContain('Chunk 4 text about bolting.');
+          expect(prompt).toContain('Chunk 5 text about bolting.');
+          expect(prompt).toContain('Full-coverage teaching');
+          expect(prompt).toContain('under about 700 words');
+          expect(prompt).not.toContain('at most 5 steps');
+        });
+
+        it('sends one catch-up call for excerpts the first answer did not cite, and records the coverage', async () => {
+          process.env.CLASSROOM_FULL_COVERAGE = 'true';
+          jest.spyOn(service as any, 'stepChunks').mockResolvedValue(rows(4, 5));
+          const first = JSON.stringify({ summary: 'first', steps: [{ id: 'a', title: 'A', explanation: 'about chunk 4', origin: 'SOURCE', sourceNumbers: [1] }], examples: [], followUpQuestion: 'Q1', sourceNumbers: [1] });
+          const second = JSON.stringify({ summary: 'second', steps: [{ id: 'a', title: 'B', explanation: 'about chunk 5', origin: 'SOURCE', sourceNumbers: [1] }], examples: [], followUpQuestion: 'Q2', sourceNumbers: [1] });
+          const { tutor } = await runTurn({ session: { outline: sectioned }, user: premium, before: () => ai.generate.mockResolvedValueOnce({ text: first, isUncertain: false, providerUsed: 'claude', modelUsed: 'm' }).mockResolvedValueOnce({ text: second, isUncertain: false, providerUsed: 'claude', modelUsed: 'm' }) });
+          expect(ai.generate).toHaveBeenCalledTimes(2);
+          const catchUp = ai.generate.mock.calls[1][0] as string;
+          expect(catchUp).toContain('Chunk 5 text about bolting.');
+          expect(catchUp).not.toContain('Chunk 4 text about bolting.');
+          expect(tutor.response.steps.map((x: any) => x.title)).toEqual(['A', 'B']);
+          expect(tutor.response.followUpQuestion).toBe('Q2');
+          expect(tutor.response.coverage).toEqual({ covered: 2, total: 2 });
+        });
+
+        it('keeps the first answer and reports the gap when the catch-up call fails', async () => {
+          process.env.CLASSROOM_FULL_COVERAGE = 'true';
+          jest.spyOn(service as any, 'stepChunks').mockResolvedValue(rows(4, 5));
+          const first = JSON.stringify({ summary: 'first', steps: [{ id: 'a', title: 'A', explanation: 'about chunk 4', origin: 'SOURCE', sourceNumbers: [1] }], examples: [], followUpQuestion: 'Q1', sourceNumbers: [1] });
+          const { tutor } = await runTurn({ session: { outline: sectioned }, user: premium, before: () => ai.generate.mockResolvedValueOnce({ text: first, isUncertain: false, providerUsed: 'claude', modelUsed: 'm' }).mockRejectedValueOnce(new Error('down')) });
+          expect(tutor.response.steps).toHaveLength(1);
+          expect(tutor.response.coverage).toEqual({ covered: 1, total: 2 });
+        });
+
+        it('does not touch free students, a missing switch, steps without sections, or questions', async () => {
+          const own = jest.spyOn(service as any, 'stepChunks').mockResolvedValue(rows(4, 5));
+          jest.spyOn(service as any, 'searchChunks').mockResolvedValue({ chunks: [], notCovered: false });
+          process.env.CLASSROOM_FULL_COVERAGE = 'true';
+          expect((await runTurn({ session: { outline: sectioned }, user: { isPremium: false, premiumUntil: null } })).prompt).not.toContain('Full-coverage teaching');
+          delete process.env.CLASSROOM_FULL_COVERAGE;
+          expect((await runTurn({ session: { outline: sectioned }, user: premium })).prompt).not.toContain('Full-coverage teaching');
+          process.env.CLASSROOM_FULL_COVERAGE = 'true';
+          await runTurn({ session: { outline: sectioned }, user: premium, history: earlier, action: 'ASK' });
+          expect(own).not.toHaveBeenCalled();
+        });
+      });
 
       describe('asking about a whiteboard block', () => {
         const turnId = '11111111-1111-4111-8111-111111111111';
