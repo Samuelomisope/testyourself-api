@@ -14,7 +14,7 @@ import { ClassroomVideosService } from './classroom-videos.service';
 import { ClassroomSpeechService } from './speech/classroom-speech.service';
 import {
   CreateClassroomSessionDto, CreateClassroomTurnDto, LinkClassroomMaterialDto,
-  ListClassroomTurnsQueryDto, ResumePositionDto, SpeechRequestDto, SubmitAssessmentAttemptDto, UpdateClassroomSessionDto,
+  ListClassroomTurnsQueryDto, ResumePositionDto, SpeechRequestDto, SubmitAssessmentAttemptDto, SubmitFinalAttemptDto, UpdateClassroomSessionDto,
 } from './classroom.dto';
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -71,6 +71,18 @@ export class ClassroomController {
   @Post('sessions/:sessionId/assessments/:assessmentId/attempts')
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   submitAttempt(@CurrentUser() user: AuthUser, @Param('sessionId', ParseUUIDPipe) id: string, @Param('assessmentId', ParseUUIDPipe) assessmentId: string, @Body() dto: SubmitAssessmentAttemptDto) { return this.classroom.submitAssessmentAttempt(user.sub, id, assessmentId, dto); }
+
+  @Get('sessions/:sessionId/final-assessment')
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  getFinalStatus(@CurrentUser() user: AuthUser, @Param('sessionId', ParseUUIDPipe) id: string) { return this.classroom.getFinalStatus(user.sub, id); }
+
+  @Post('sessions/:sessionId/final-assessment')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  getFinalAssessment(@CurrentUser() user: AuthUser, @Param('sessionId', ParseUUIDPipe) id: string) { return this.classroom.getFinalAssessment(user.sub, id); }
+
+  @Post('sessions/:sessionId/final-assessment/attempts')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  submitFinalAttempt(@CurrentUser() user: AuthUser, @Param('sessionId', ParseUUIDPipe) id: string, @Body() dto: SubmitFinalAttemptDto) { return this.classroom.submitFinalAttempt(user.sub, id, dto); }
 
   @Get('sessions/:sessionId/assessments')
   @Throttle({ default: { limit: 30, ttl: 60_000 } })

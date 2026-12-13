@@ -393,14 +393,19 @@ export function completionNote(
     sections?: unknown[];
     coverage?: StepCoverage;
   }>,
+  final?: { finalRequired: boolean; finalTaken: boolean },
 ): string {
   const taught = outline.filter((s) => s.sections && s.sections.length);
   const gaps = taught.filter(
     (s) => !s.coverage || s.coverage.covered < s.coverage.total,
   );
   if (!taught.length) return '';
+  const finalNote =
+    final?.finalRequired && !final.finalTaken
+      ? ' The student has not taken the final assessment yet, so do NOT say the lesson is complete: tell them that taking the final assessment (the button under the lesson) is required to complete it.'
+      : '';
   if (!gaps.length)
-    return 'Coverage record: every part of every step was taught. You may say the document has been fully covered.';
+    return `Coverage record: every part of every step was taught. You may say the document has been fully covered.${finalNote}`;
   const list = gaps
     .slice(0, 12)
     .map(
@@ -408,7 +413,7 @@ export function completionNote(
         `${JSON.stringify(s.title.slice(0, 80))}${s.coverage ? ` (${s.coverage.covered} of ${s.coverage.total} parts taught)` : ' (not taught yet)'}`,
     )
     .join('; ');
-  return `Coverage record: these steps were NOT fully taught: ${list}${gaps.length > 12 ? ` and ${gaps.length - 12} more` : ''}. Tell the student plainly which topics these are, offer to go back and teach them, and do NOT say the document has been fully covered or completed.`;
+  return `Coverage record: these steps were NOT fully taught: ${list}${gaps.length > 12 ? ` and ${gaps.length - 12} more` : ''}. Tell the student plainly which topics these are, offer to go back and teach them, and do NOT say the document has been fully covered or completed.${finalNote}`;
 }
 
 export type DocumentLimitRow = {
