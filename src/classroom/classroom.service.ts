@@ -14,11 +14,12 @@ import { TextExtractionService } from '../classification/services/text-extractio
 import { AIService } from '../provider/services/ai.service';
 import { chunkText } from './classroom-chunking';
 import { BoardBlock, buildBoardPrompt, composeEvents, describeBoardBlock, sanitizeBlock, EVENTS_VERSION, LessonEvent, parseBoardPass } from './classroom-events';
-import { CreateClassroomSessionDto, CreateClassroomTurnDto, LinkClassroomMaterialDto, ResumePositionDto, SubmitAssessmentAttemptDto, UpdateClassroomSessionDto } from './classroom.dto';
+import { CreateClassroomSessionDto, CreateClassroomTurnDto, LinkClassroomMaterialDto, ResumePositionDto, SubmitAssessmentAttemptDto, SubmitFinalAttemptDto, UpdateClassroomSessionDto } from './classroom.dto';
 import { adaptiveEnabled, classify, guidanceFor, nextScore, NEW_WEIGHT, percent, recordsFor, topicKey, topicLabel } from './classroom-mastery';
 import { AttemptRow, stepTitle, summarizeLesson, summarizeSteps } from './classroom-progress';
 import { COVERAGE_LIMITS, CoverageMode, coverageStyle, planStyle, teachingStyle } from './classroom-teaching';
 import { buildNamingPrompt, buildSections, completionNote, composeSteps, CoverageChunk, coverageEnabled, defaultObjectives, describeDocumentLimits, mapLimit, mergeLessons, NAMING_BATCH, parseNaming, readCoverage, readSections, SectionRef, StepCoverage, uncoveredChunks, withStepCoverage } from './classroom-coverage';
+import { assembleFinal, buildFinalMarkPrompt, buildFinalPrompt, FINAL_STEP_INDEX, FinalQuestion, finalSize, markFinal, MIN_FINAL_QUESTIONS, Part, parseFinal, parseFinalMarks, planTargets, publicFinalQuestions, readFinalQuestions, revealFinal, reviseList, splitTargets } from './classroom-final';
 import { buildAssessmentPrompt, buildMarkPrompt, markAttempt, parseAssessment, parseMark, publicQuestions, readStoredQuestions, revealResults, Response, StoredQuestion } from './classroom-assessment';
 
 const FOLDER = 'classroom';
@@ -154,11 +155,152 @@ export class ClassroomService {
     }
   }
 
+  // ---- Final assessment: one test across the whole lesson (multiple choice and theory). Required for Premium full-coverage lessons, optional otherwise.
+
+  /** Shared checks: a classroom lesson with a plan. `reached` is true once the student is on the last step. */
+  private async finalContext(userId: string, sessionId: string) {
+    const session = await this.requireActiveSession(userId, sessionId);
+    if (session.mode !== ClassroomMode.CLASSROOM) throw new ConflictException('The final assessment is only used in classroom mode.');
+    const plan = this.readPlan(session);
+    if (!plan) throw new ConflictException('Prepare the lesson plan first.');
+    const quota = await this.quota(userId);
+    const coverage = coverageEnabled(quota.premium) && plan.outline.some((o) => o.sections?.length);
+    return { session, plan, quota, coverage, required: coverage, reached: session.currentStepIndex >= plan.outline.length - 1 };
+  }
+
+  private async finalAttempts(userId: string, assessmentId: string) {
+    return this.db.classroomAttempt.findMany({ where: { userId, assessmentId }, orderBy: { createdAt: 'desc' }, take: 20, select: { id: true, answers: true, score: true, total: true, createdAt: true } });
+  }
+
+  private async finalReport(userId: string, session: { id: string; outline?: Prisma.JsonValue | null }, plan: StoredPlan, questions: FinalQuestion[], attempt: { id: string; answers: Prisma.JsonValue; score: number; total: number; createdAt: Date }) {
+    const answers = (Array.isArray(attempt.answers) ? attempt.answers : []) as unknown as Array<{ questionId: string; response: number | string | null; correct: boolean | null; markedBy: 'SERVER' | 'AI' | 'NONE' }>;
+    const rows = await this.db.classroomAttempt.findMany({ where: { userId, assessment: { sessionId: session.id, stepIndex: { gte: 0 } } }, orderBy: { createdAt: 'asc' }, take: 500, select: { assessmentId: true, score: true, total: true, createdAt: true, assessment: { select: { stepIndex: true } } } });
+    const checks = summarizeSteps((rows ?? []).map((r: any) => ({ assessmentId: r.assessmentId, score: r.score, total: r.total, createdAt: r.createdAt, stepIndex: r.assessment.stepIndex })));
+    return { id: attempt.id, score: attempt.score, total: attempt.total, createdAt: attempt.createdAt, results: revealFinal(questions, answers), revise: reviseList({ questions, answers, outline: plan.outline, checks }) };
+  }
+
+  /** Whether the final assessment can be opened, whether it is required, and the latest result. Costs nothing. */
+  async getFinalStatus(userId: string, sessionId: string) {
+    const { session, plan, required, reached } = await this.finalContext(userId, sessionId);
+    const assessment = await this.db.classroomAssessment.findUnique({ where: { sessionId_stepIndex: { sessionId, stepIndex: FINAL_STEP_INDEX } } });
+    const questions = assessment ? readFinalQuestions(assessment.questions) : [];
+    const attempts = assessment && questions.length ? await this.finalAttempts(userId, assessment.id) : [];
+    const latest = attempts[0] ? await this.finalReport(userId, session, plan, questions, attempts[0]) : null;
+    return { available: reached, required, taken: attempts.length > 0, created: questions.length >= MIN_FINAL_QUESTIONS, assessmentId: questions.length ? assessment!.id : null, attempts: attempts.length, latest };
+  }
+
+  /**
+   * The final assessment: created on first request (it costs one daily tutor turn, returned if generation fails), then reused. The
+   * questions are spread across the whole lesson, in a fixed mix of multiple choice and theory. Premium gets a fuller test, written by
+   * two calls (one per half of the lesson); if one fails the other still gives a usable test.
+   */
+  async getFinalAssessment(userId: string, sessionId: string) {
+    const { session, plan, quota, coverage, reached } = await this.finalContext(userId, sessionId);
+    if (!reached) throw new ConflictException('Reach the last step of the lesson first.');
+    const show = (row: { id: string; questions: Prisma.JsonValue }) => {
+      const questions = readFinalQuestions(row.questions);
+      return questions.length >= MIN_FINAL_QUESTIONS ? { id: row.id, questions: publicFinalQuestions(questions) } : null;
+    };
+    const existing = await this.db.classroomAssessment.findUnique({ where: { sessionId_stepIndex: { sessionId, stepIndex: FINAL_STEP_INDEX } } });
+    const reused = existing ? show(existing) : null;
+    if (reused) return reused;
+
+    const admittedAt = new Date();
+    await this.db.$transaction(async (tx) => { await this.consumeTurn(tx, userId, quota.turns); });
+    try {
+      const eligible = plan.outline.flatMap((o, i) => (!coverage || o.sections?.length ? [i] : []));
+      const size = finalSize(quota.premium);
+      const targets = planTargets(eligible, size.mcq, size.theory);
+      const groups = splitTargets(targets, quota.premium ? 2 : 1);
+      const useNotes = session.sourceMode !== ClassroomSourceMode.GENERAL;
+      const steps = [...new Set(targets.map((t) => t.step))];
+      const parts = await mapLimit(steps, 4, async (step): Promise<Part> => {
+        const item = plan.outline[step];
+        let rows: Array<{ text: string }> = [];
+        try {
+          if (coverage && item.sections?.length) rows = (await this.stepChunks(userId, sessionId, item.sections)).slice(0, 2);
+          else if (useNotes) rows = (await this.retrieveChunks(userId, sessionId, [], `${session.topic} ${item.title}`)).slice(0, 1);
+        } catch (error) {
+          this.logger.warn(`Classroom final excerpt skipped (${sessionId}): ${this.safeError(error)}`);
+        }
+        return { step, title: item.title, summary: item.summary, excerpt: rows.map((r) => r.text).join(' ') };
+      });
+      const results = await Promise.all(groups.map(async (group) => {
+        try {
+          const wanted = new Set(group.map((t) => t.step));
+          const generated = await this.ai.generate(buildFinalPrompt({ topic: session.topic, objectives: plan.objectives, targets: group, parts: parts.filter((p) => wanted.has(p.step)), premium: quota.premium }));
+          if (generated.providerUsed === 'none') return { down: true, questions: [] as FinalQuestion[] };
+          return { down: false, questions: parseFinal(this.extractJson(generated.text), group) };
+        } catch (error) {
+          this.logger.warn(`Classroom final assessment call failed (${sessionId}): ${this.safeError(error)}`);
+          return { down: true, questions: [] as FinalQuestion[] };
+        }
+      }));
+      if (results.every((r) => r.down)) throw new BadGatewayException('The tutor is unavailable right now.');
+      const questions = assembleFinal(results.map((r) => r.questions));
+      if (questions.length < MIN_FINAL_QUESTIONS) throw new BadGatewayException('The final assessment did not match the expected format.');
+      try {
+        if (existing) await this.db.classroomAssessment.deleteMany({ where: { id: existing.id } }); // replace an unreadable stored set
+        const row = await this.db.classroomAssessment.create({ data: { sessionId, stepIndex: FINAL_STEP_INDEX, questions: questions as unknown as Prisma.InputJsonValue } });
+        return { id: row.id, questions: publicFinalQuestions(questions) };
+      } catch (error) {
+        const winner = await this.db.classroomAssessment.findUnique({ where: { sessionId_stepIndex: { sessionId, stepIndex: FINAL_STEP_INDEX } } });
+        const shown = winner ? show(winner) : null;
+        if (!shown) throw error;
+        await this.db.$transaction(async (tx) => { await this.refundTurn(tx, userId, admittedAt); });
+        return shown;
+      }
+    } catch (error) {
+      await this.db.$transaction(async (tx) => { await this.refundTurn(tx, userId, admittedAt); }).catch(() => undefined);
+      if (error instanceof ConflictException || error instanceof BadRequestException || error instanceof NotFoundException || error instanceof BadGatewayException) throw error;
+      this.logger.warn(`Classroom final assessment failed (${sessionId}): ${this.safeError(error)}`);
+      throw new BadGatewayException('The tutor could not prepare the final assessment. Try again.');
+    }
+  }
+
+  /** Marks an attempt at the final assessment. Theory answers are marked together by one model call and cost one turn (returned if marking fails). */
+  async submitFinalAttempt(userId: string, sessionId: string, dto: SubmitFinalAttemptDto) {
+    const { session, plan, reached } = await this.finalContext(userId, sessionId);
+    if (!reached) throw new ConflictException('Reach the last step of the lesson first.');
+    const assessment = await this.db.classroomAssessment.findUnique({ where: { sessionId_stepIndex: { sessionId, stepIndex: FINAL_STEP_INDEX } } });
+    if (!assessment) throw new NotFoundException('Open the final assessment first.');
+    const questions = readFinalQuestions(assessment.questions);
+    if (questions.length < MIN_FINAL_QUESTIONS) throw new ConflictException('The final assessment is unavailable. Request it again.');
+    const ids = new Set(questions.map((q) => q.id));
+    const responses = dto.answers.map((a) => ({ questionId: a.questionId, choice: a.choice, text: a.text }));
+    if (new Set(responses.map((r) => r.questionId)).size !== responses.length || responses.some((r) => !ids.has(r.questionId))) throw new BadRequestException('Answers do not match this assessment.');
+    if ((await this.db.classroomAttempt.count({ where: { assessmentId: assessment.id, userId } })) >= MAX_ATTEMPTS_PER_ASSESSMENT) throw new ConflictException('You have used all attempts for this assessment.');
+
+    const theory = questions.flatMap((q) => {
+      if (q.kind !== 'SHORT') return [];
+      const text = (responses.find((r) => r.questionId === q.id)?.text ?? '').trim();
+      return text ? [{ id: q.id, prompt: q.prompt, answer: q.answer, text }] : [];
+    });
+    let verdicts: Map<string, boolean> | null = null;
+    if (theory.length) {
+      const quota = await this.quota(userId);
+      const admittedAt = new Date();
+      await this.db.$transaction(async (tx) => { await this.consumeTurn(tx, userId, quota.turns); });
+      try {
+        const generated = await this.ai.generate(buildFinalMarkPrompt(theory));
+        const parsed = generated.providerUsed === 'none' ? null : parseFinalMarks(this.extractJson(generated.text));
+        verdicts = parsed && parsed.size ? parsed : null;
+      } catch (error) {
+        this.logger.warn(`Classroom final marking failed (${sessionId}): ${this.safeError(error)}`);
+      }
+      if (!verdicts) await this.db.$transaction(async (tx) => { await this.refundTurn(tx, userId, admittedAt); }).catch(() => undefined);
+    }
+    const marked = markFinal(questions, responses, verdicts);
+    const attempt = await this.db.classroomAttempt.create({ data: { assessmentId: assessment.id, userId, answers: marked.answers as unknown as Prisma.InputJsonValue, score: marked.score, total: marked.total } });
+    return this.finalReport(userId, session, plan, questions, { id: attempt.id, answers: marked.answers as unknown as Prisma.JsonValue, score: marked.score, total: marked.total, createdAt: attempt.createdAt ?? new Date() });
+  }
+
   /** Marks an attempt, stores it and reveals the answers. Typed answers are marked by the model and cost one turn (returned if marking fails). */
   async submitAssessmentAttempt(userId: string, sessionId: string, assessmentId: string, dto: SubmitAssessmentAttemptDto) {
     const session = await this.requireActiveSession(userId, sessionId);
     const assessment = await this.db.classroomAssessment.findFirst({ where: { id: assessmentId, sessionId } });
     if (!assessment) throw new NotFoundException('Check-in not found.');
+    if (assessment.stepIndex < 0) throw new BadRequestException('Use the final assessment instead.'); // It has its own endpoints and marking.
     const questions = readStoredQuestions(assessment.questions);
     if (!questions.length) throw new ConflictException('This check-in is unavailable. Request it again.');
     const ids = new Set(questions.map((q) => q.id));
@@ -249,7 +391,7 @@ export class ClassroomService {
   /** Per step: how many attempts, the best and the latest score, with the step's title. */
   async listAssessments(userId: string, sessionId: string) {
     const session = await this.requireSession(userId, sessionId);
-    const rows = await this.db.classroomAttempt.findMany({ where: { userId, assessment: { sessionId } }, orderBy: { createdAt: 'asc' }, take: 500, select: { assessmentId: true, score: true, total: true, createdAt: true, assessment: { select: { stepIndex: true } } } });
+    const rows = await this.db.classroomAttempt.findMany({ where: { userId, assessment: { sessionId, stepIndex: { gte: 0 } } }, orderBy: { createdAt: 'asc' }, take: 500, select: { assessmentId: true, score: true, total: true, createdAt: true, assessment: { select: { stepIndex: true } } } });
     return summarizeSteps(rows.map((r) => ({ assessmentId: r.assessmentId, score: r.score, total: r.total, createdAt: r.createdAt, stepIndex: r.assessment.stepIndex })))
       .map((step) => ({ ...step, stepTitle: stepTitle(session.outline, step.stepIndex) }));
   }
@@ -264,7 +406,7 @@ export class ClassroomService {
       select: { id: true, title: true, topic: true, status: true, mode: true, outline: true, currentStepIndex: true, updatedAt: true, _count: { select: { turns: true } } },
     });
     if (!sessions.length) return { lessons: [], next: null };
-    const attempts = await this.db.classroomAttempt.findMany({ where: { userId, assessment: { sessionId: { in: sessions.map((s) => s.id) } } }, orderBy: { createdAt: 'asc' }, take: 5000, select: { assessmentId: true, score: true, total: true, createdAt: true, assessment: { select: { sessionId: true, stepIndex: true } } } });
+    const attempts = await this.db.classroomAttempt.findMany({ where: { userId, assessment: { sessionId: { in: sessions.map((s) => s.id) }, stepIndex: { gte: 0 } } }, orderBy: { createdAt: 'asc' }, take: 5000, select: { assessmentId: true, score: true, total: true, createdAt: true, assessment: { select: { sessionId: true, stepIndex: true } } } });
     const bySession = new Map<string, AttemptRow[]>();
     for (const a of attempts) bySession.set(a.assessment.sessionId, [...(bySession.get(a.assessment.sessionId) ?? []), { assessmentId: a.assessmentId, score: a.score, total: a.total, createdAt: a.createdAt, stepIndex: a.assessment.stepIndex }]);
     const lessons = sessions.map((s) => summarizeLesson(s, bySession.get(s.id) ?? []));
@@ -511,7 +653,11 @@ export class ClassroomService {
       const stepHasSections = !!turnPlan?.outline[turnPlan.stepIndex]?.sections?.length;
       const coverageLesson = !!turnPlan && coverageEnabled(quota.premium) && turnPlan.outline.some((o) => o.sections?.length);
       const guidance: CoverageMode = coverageMode ? 'teach' : !coverageLesson || !turnPlan ? false : turnPlan.phase === 'ASK' ? 'ask' : turnPlan.phase === 'FINISH' || !stepHasSections ? 'revise' : false;
-      let notes = guidance === 'revise' && turnPlan ? completionNote(turnPlan.outline) : '';
+      let finalTaken = false;
+      if (guidance === 'revise' && coverageLesson) {
+        try { finalTaken = (await this.db.classroomAttempt.count({ where: { userId, assessment: { sessionId, stepIndex: FINAL_STEP_INDEX } } })) > 0; } catch { finalTaken = false; }
+      }
+      let notes = guidance === 'revise' && turnPlan ? completionNote(turnPlan.outline, { finalRequired: coverageLesson, finalTaken }) : '';
       // At the very start, tell the student about any document that could not be loaded in full.
       if (coverageLesson && turnPlan?.phase === 'OPEN') {
         const docs = await this.db.classroomDocument.findMany({ where: { sessionId, status: { in: [ClassroomDocumentStatus.READY, ClassroomDocumentStatus.FAILED] } }, orderBy: { createdAt: 'asc' }, take: 10, select: { originalName: true, status: true, extractedChars: true, totalChars: true } });

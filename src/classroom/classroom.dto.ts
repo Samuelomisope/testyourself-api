@@ -119,3 +119,19 @@ export class SpeechRequestDto {
   @IsIn(['female', 'male'])
   voice: 'female' | 'male';
 }
+
+export class FinalAnswerDto {
+  @Matches(/^q([1-9]|1[0-2])$/)
+  questionId: string;
+
+  @IsOptional() @IsInt() @Min(0) @Max(4)
+  choice?: number;
+
+  @IsOptional() @IsString() @MaxLength(800)
+  text?: string;
+}
+
+export class SubmitFinalAttemptDto {
+  @IsArray() @ArrayMaxSize(12) @ValidateNested({ each: true }) @Type(() => FinalAnswerDto)
+  answers: FinalAnswerDto[];
+}
