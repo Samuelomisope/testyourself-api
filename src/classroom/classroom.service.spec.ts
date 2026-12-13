@@ -760,6 +760,62 @@ describe('ClassroomService', () => {
           expect(tutor.response.coverage).toEqual({ covered: 1, total: 2 });
         });
 
+        it('records how much of the step was taught in the stored outline', async () => {
+          process.env.CLASSROOM_FULL_COVERAGE = 'true';
+          jest.spyOn(service as any, 'stepChunks').mockResolvedValue(rows(4, 5));
+          const both = JSON.stringify({ summary: 's', steps: [{ id: 'a', title: 'A', explanation: 'e', origin: 'SOURCE', sourceNumbers: [1, 2] }], examples: [], followUpQuestion: 'Q', sourceNumbers: [1, 2] });
+          const { completion } = await runTurn({ session: { outline: sectioned }, user: premium, before: () => ai.generate.mockResolvedValueOnce({ text: both, isUncertain: false, providerUsed: 'claude', modelUsed: 'm' }) });
+          expect(completion.outline[0].coverage).toEqual({ covered: 2, total: 2 });
+          expect(completion.outline[0].sections).toEqual(sectioned[0].sections);
+          expect(completion.outline[1].coverage).toBeUndefined();
+        });
+
+        it('tells the revision step plainly which steps were not fully taught', async () => {
+          process.env.CLASSROOM_FULL_COVERAGE = 'true';
+          const outline = [{ ...sectioned[0], coverage: { covered: 2, total: 2 } }, { ...sectioned[1], coverage: { covered: 1, total: 2 } }, sectioned[2]];
+          const { prompt } = await runTurn({ session: { outline, currentStepIndex: 1 }, user: premium, history: earlier, action: 'CONTINUE' });
+          expect(prompt).toContain('Full-coverage revision');
+          expect(prompt).toContain('NOT fully taught');
+          expect(prompt).toContain('Support design');
+          expect(prompt).toContain('1 of 2 parts taught');
+          expect(prompt).not.toContain('"Rock mass" (');
+        });
+
+        it('lets the revision step say the document is complete only when every part was taught', async () => {
+          process.env.CLASSROOM_FULL_COVERAGE = 'true';
+          const outline = [{ ...sectioned[0], coverage: { covered: 2, total: 2 } }, { ...sectioned[1], coverage: { covered: 2, total: 2 } }, sectioned[2]];
+          const { prompt } = await runTurn({ session: { outline, currentStepIndex: 1 }, user: premium, history: earlier, action: 'CONTINUE' });
+          expect(prompt).toContain('every part of every step was taught');
+        });
+
+        it('tells the student at the start about a document that was cut short or unreadable', async () => {
+          process.env.CLASSROOM_FULL_COVERAGE = 'true';
+          jest.spyOn(service as any, 'stepChunks').mockResolvedValue(rows(4, 5));
+          const { prompt } = await runTurn({ session: { outline: sectioned }, user: premium, before: () => db.classroomDocument.findMany.mockImplementation(async ({ where }: any) => (where?.status?.in?.includes('READY') ? [{ originalName: 'big.pdf', status: 'READY', extractedChars: 100000, totalChars: 400000 }, { originalName: 'bad.pdf', status: 'FAILED', extractedChars: null, totalChars: null }] : [])) });
+          expect(prompt).toContain('Before teaching, tell the student');
+          expect(prompt).toContain('only the first 25%');
+          expect(prompt).toContain('could not be read at all');
+        });
+
+        it('adds no notice when every document loaded in full', async () => {
+          process.env.CLASSROOM_FULL_COVERAGE = 'true';
+          jest.spyOn(service as any, 'stepChunks').mockResolvedValue(rows(4, 5));
+          const { prompt } = await runTurn({ session: { outline: sectioned }, user: premium, before: () => db.classroomDocument.findMany.mockImplementation(async ({ where }: any) => (where?.status?.in?.includes('READY') ? [{ originalName: 'ok.pdf', status: 'READY', extractedChars: 90000, totalChars: 90000 }] : [])) });
+          expect(prompt).not.toContain('Before teaching, tell the student');
+        });
+
+        it('judges answers properly in a full-coverage lesson and teaches misconceptions and key points', async () => {
+          process.env.CLASSROOM_FULL_COVERAGE = 'true';
+          jest.spyOn(service as any, 'searchChunks').mockResolvedValue({ chunks: [], notCovered: false });
+          const ask = await runTurn({ session: { outline: sectioned }, user: premium, history: earlier, action: 'ASK' });
+          expect(ask.prompt).toContain('Do not treat one short or correct answer as mastery');
+          ai.generate.mockClear();
+          jest.spyOn(service as any, 'stepChunks').mockResolvedValue(rows(4, 5));
+          const teach = await runTurn({ session: { outline: sectioned }, user: premium });
+          expect(teach.prompt).toContain('common misconception');
+          expect(teach.prompt).toContain('one-sentence summary');
+        });
+
         it('does not touch free students, a missing switch, steps without sections, or questions', async () => {
           const own = jest.spyOn(service as any, 'stepChunks').mockResolvedValue(rows(4, 5));
           jest.spyOn(service as any, 'searchChunks').mockResolvedValue({ chunks: [], notCovered: false });

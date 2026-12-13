@@ -49,13 +49,35 @@ export const checkStyle = (premium = false, env?: NodeJS.ProcessEnv) =>
 export const COVERAGE_TEACHING =
   "Full-coverage teaching: the excerpts below are the complete text of this step of the student's own document, so teach every meaningful point in them, in the order they appear: " +
   'each definition, principle, formula, classification, type, characteristic, table, diagram description, worked example and exercise. Do not summarise, skip or silently leave out difficult or seemingly minor parts, and cite every excerpt you taught from. ' +
-  "For each idea give the document's own academic term, then explain it in simple language, then give a short example or practical application. " +
+  "For each idea give the document's own academic term, then explain it in simple language, break it into its parts, then give a short example or practical application. " +
+  'Highlight the points a student must remember, address one common misconception where there is one, and close the step with a one-sentence summary. ' +
   'For formulas, calculations and worked examples show every step: what is asked, what is given, the formula and why it applies, each calculation with units, the answer and what it means. ' +
   'For a table or diagram, say what its parts are and how to read it. If part of an excerpt is unreadable, garbled or looks cut off, say so plainly instead of guessing. ' +
   'Do not invent definitions, formulas, examples or claims and attribute them to the document; label anything you add as EXTRA. ' +
   'Teach like a university lecturer, building from fundamentals, and say how this step connects to what came before. ' +
-  'End with one question that checks the student understood this step. ' +
-  'If this is the revision step, recap the key definitions, principles, formulas and worked examples from the whole outline and ask the student a short question on each major topic.';
+  'End with one question that checks the student understood this step.';
+
+/** Added when a full-coverage lesson reaches its final revision step, or the student continues past the last step. */
+export const COVERAGE_REVISION =
+  'Full-coverage revision: recap the key definitions, principles, formulas and worked examples from the whole outline, then ask the student a short question on each major topic, one at a time. ' +
+  'Be honest about what was and was not taught; never say the whole document is complete unless the note below says every part was taught.';
+
+/** Added when the student answers or asks a question during a full-coverage lesson. */
+export const COVERAGE_ASK =
+  'Full-coverage tutoring: judge the answer properly. Say which parts are correct and which are wrong and why, correct the mistake with a better explanation, and give another example if the student is struggling. ' +
+  'Do not treat one short or correct answer as mastery of the whole topic: ask a follow-up that tests a different part of it before moving on.';
+
+export type CoverageMode = false | 'teach' | 'revise' | 'ask';
+
+export function coverageStyle(mode: CoverageMode): string {
+  return mode === 'teach'
+    ? COVERAGE_TEACHING
+    : mode === 'revise'
+      ? COVERAGE_REVISION
+      : mode === 'ask'
+        ? COVERAGE_ASK
+        : '';
+}
 
 /** The output limit is about 1,500 tokens, so a step's answer must stay compact enough for the whole JSON to fit. */
 export const COVERAGE_LIMITS =
