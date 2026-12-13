@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Resend } from 'resend';
-import { premiumReceiptEmail, PremiumReceiptInput, reEngagementEmail, studyReminderEmail, StudyReminderInput, updateAnnouncementEmail, welcomeEmail } from './email-templates';
+import { classroomAnnouncementEmail, premiumReceiptEmail, PremiumReceiptInput, reEngagementEmail, studyReminderEmail, StudyReminderInput, updateAnnouncementEmail, welcomeEmail } from './email-templates';
 
 @Injectable()
 export class EmailService {
@@ -32,6 +32,11 @@ export class EmailService {
 
   async sendUpdateAnnouncement(to: string, update: { title: string; description: string }) {
     const mail = updateAnnouncementEmail(update);
+    return this.sendEmail(to, mail.subject, mail.html, mail.text);
+  }
+
+  async sendClassroomAnnouncement(to: string) {
+    const mail = classroomAnnouncementEmail();
     return this.sendEmail(to, mail.subject, mail.html, mail.text);
   }
 
