@@ -1,6 +1,7 @@
 import { Module, OnModuleInit } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { UniversitiesModule } from './universities/universities.module';
+import { BannersModule } from './banners/banners.module';
 import * as admin from 'firebase-admin';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -63,6 +64,7 @@ import { OnboardingModule } from './onboarding/onboarding.module';
     AuthModule,
     UsersModule,
     UniversitiesModule,
+    BannersModule,
     StudyMaterialModule,
     AdminModule,
     MarketplaceModule,

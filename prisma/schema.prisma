@@ -57,6 +57,23 @@ model UniversityNews {
   @@index([universityId, status, publishedAt])
 }
 
+model AppBanner {
+  id        String    @id @default(cuid())
+  title     String    @db.VarChar(120)
+  message   String    @db.VarChar(400)
+  ctaLabel  String?   @db.VarChar(40)
+  ctaUrl    String?   @db.VarChar(300)
+  audience  String    @default("ALL") @db.VarChar(10)
+  startsAt  DateTime  @default(now())
+  endsAt    DateTime?
+  active    Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  createdBy String?
+
+  @@index([active, startsAt])
+}
+
 model User {
   refreshTokens  RefreshToken[]
   id                  String               @id @default(uuid())
