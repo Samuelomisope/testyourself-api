@@ -347,3 +347,103 @@ export async function mapLimit<T, R>(
   );
   return out;
 }
+
+export type StepCoverage = { covered: number; total: number };
+
+/** Reads a stored per-step coverage record defensively. */
+export function readCoverage(value: unknown): StepCoverage | null {
+  const o = value as Record<string, unknown> | null;
+  return o &&
+    Number.isInteger(o.covered) &&
+    Number.isInteger(o.total) &&
+    (o.total as number) > 0 &&
+    (o.covered as number) >= 0 &&
+    (o.covered as number) <= (o.total as number)
+    ? { covered: o.covered as number, total: o.total as number }
+    : null;
+}
+
+/** Copies the stored outline with one step's coverage recorded. Other fields of every step are kept as they are. Null when the step does not exist. */
+export function withStepCoverage(
+  outline: unknown,
+  stepIndex: number,
+  coverage: StepCoverage,
+): unknown[] | null {
+  if (
+    !Array.isArray(outline) ||
+    !Number.isInteger(stepIndex) ||
+    stepIndex < 0 ||
+    stepIndex >= outline.length
+  )
+    return null;
+  const item = outline[stepIndex];
+  if (!item || typeof item !== 'object') return null;
+  return outline.map((x, i) =>
+    i === stepIndex ? { ...(x as object), coverage } : x,
+  );
+}
+
+/**
+ * What the tutor must say about completion, from what was really recorded. A step is a gap when fewer of its excerpts were taught
+ * than were supplied. Steps with no record (a plan from before this, or a step not taught yet) are not claimed as taught.
+ */
+export function completionNote(
+  outline: Array<{
+    title: string;
+    sections?: unknown[];
+    coverage?: StepCoverage;
+  }>,
+): string {
+  const taught = outline.filter((s) => s.sections && s.sections.length);
+  const gaps = taught.filter(
+    (s) => !s.coverage || s.coverage.covered < s.coverage.total,
+  );
+  if (!taught.length) return '';
+  if (!gaps.length)
+    return 'Coverage record: every part of every step was taught. You may say the document has been fully covered.';
+  const list = gaps
+    .slice(0, 12)
+    .map(
+      (s) =>
+        `${JSON.stringify(s.title.slice(0, 80))}${s.coverage ? ` (${s.coverage.covered} of ${s.coverage.total} parts taught)` : ' (not taught yet)'}`,
+    )
+    .join('; ');
+  return `Coverage record: these steps were NOT fully taught: ${list}${gaps.length > 12 ? ` and ${gaps.length - 12} more` : ''}. Tell the student plainly which topics these are, offer to go back and teach them, and do NOT say the document has been fully covered or completed.`;
+}
+
+export type DocumentLimitRow = {
+  originalName: string;
+  status: string;
+  extractedChars: number | null;
+  totalChars: number | null;
+};
+
+/** A notice about documents that could not be loaded in full, for the tutor to tell the student before teaching. Empty when all is well. */
+export function describeDocumentLimits(rows: DocumentLimitRow[]): string {
+  const parts: string[] = [];
+  for (const d of rows.slice(0, 5)) {
+    const name = JSON.stringify(d.originalName.slice(0, 80));
+    if (d.status === 'FAILED')
+      parts.push(
+        `${name} could not be read at all, so none of it can be taught`,
+      );
+    else if (
+      d.status === 'READY' &&
+      typeof d.extractedChars === 'number' &&
+      typeof d.totalChars === 'number' &&
+      d.totalChars > 0
+    ) {
+      if (d.extractedChars < d.totalChars)
+        parts.push(
+          `${name} is longer than the size limit, so only the first ${Math.floor((d.extractedChars / d.totalChars) * 100)}% of its text (${d.extractedChars.toLocaleString('en-US')} of ${d.totalChars.toLocaleString('en-US')} characters) was loaded and the rest will not be taught`,
+        );
+      else if (d.extractedChars < 200)
+        parts.push(
+          `${name} produced almost no readable text (it may be scanned images), so very little of it can be taught`,
+        );
+    }
+  }
+  return parts.length
+    ? `Before teaching, tell the student in two sentences at most: ${parts.join('; ')}. Suggest uploading the missing part or a clearer copy. Then start teaching.`
+    : '';
+}

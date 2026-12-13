@@ -1,4 +1,8 @@
 import {
+  completionNote,
+  describeDocumentLimits,
+  readCoverage,
+  withStepCoverage,
   mapLimit,
   mergeLessons,
   uncoveredChunks,
@@ -226,5 +230,97 @@ describe('catch-up helpers', () => {
     });
     expect(out).toEqual([2, 4, 6, 8, 10, 12, 14]);
     expect(peak).toBeLessThanOrEqual(3);
+  });
+});
+
+describe('honest completion', () => {
+  const outline = [
+    { title: 'A', sections: [{}], coverage: { covered: 2, total: 2 } },
+    { title: 'B', sections: [{}], coverage: { covered: 1, total: 3 } },
+    { title: 'C', sections: [{}] },
+    { title: 'Revision and practice' },
+  ];
+
+  it('lists steps that were not fully taught, and those not taught yet', () => {
+    const note = completionNote(outline);
+    expect(note).toContain('NOT fully taught');
+    expect(note).toContain('"B" (1 of 3 parts taught)');
+    expect(note).toContain('"C" (not taught yet)');
+    expect(note).not.toContain('"A"');
+    expect(note).toContain('do NOT say the document has been fully covered');
+  });
+
+  it('allows the complete claim only when everything was taught', () => {
+    const done = outline.slice(0, 1);
+    expect(completionNote(done)).toContain(
+      'every part of every step was taught',
+    );
+    expect(completionNote([{ title: 'General step' }])).toBe('');
+  });
+
+  it('records one step without touching the others', () => {
+    const stored = [
+      { id: 's1', title: 'A', sections: [1] },
+      { id: 's2', title: 'B' },
+    ];
+    const next = withStepCoverage(stored, 1, { covered: 1, total: 2 }) as any[];
+    expect(next[1].coverage).toEqual({ covered: 1, total: 2 });
+    expect(next[0]).toEqual(stored[0]);
+    expect(stored[1]).not.toHaveProperty('coverage');
+    expect(withStepCoverage(stored, 5, { covered: 1, total: 2 })).toBeNull();
+    expect(withStepCoverage('nope', 0, { covered: 1, total: 2 })).toBeNull();
+  });
+
+  it('reads stored coverage defensively', () => {
+    expect(readCoverage({ covered: 1, total: 2 })).toEqual({
+      covered: 1,
+      total: 2,
+    });
+    expect(readCoverage({ covered: 3, total: 2 })).toBeNull();
+    expect(readCoverage({ covered: 0, total: 0 })).toBeNull();
+    expect(readCoverage('x')).toBeNull();
+  });
+
+  it('describes documents that were cut, unreadable or nearly empty', () => {
+    expect(
+      describeDocumentLimits([
+        {
+          originalName: 'ok.pdf',
+          status: 'READY',
+          extractedChars: 5000,
+          totalChars: 5000,
+        },
+      ]),
+    ).toBe('');
+    const cut = describeDocumentLimits([
+      {
+        originalName: 'big.pdf',
+        status: 'READY',
+        extractedChars: 100000,
+        totalChars: 400000,
+      },
+    ]);
+    expect(cut).toContain('only the first 25%');
+    expect(cut).toContain('400,000');
+    expect(
+      describeDocumentLimits([
+        {
+          originalName: 'bad.pdf',
+          status: 'FAILED',
+          extractedChars: null,
+          totalChars: null,
+        },
+      ]),
+    ).toContain('could not be read at all');
+    expect(
+      describeDocumentLimits([
+        {
+          originalName: 'scan.pdf',
+          status: 'READY',
+          extractedChars: 40,
+          totalChars: 40,
+        },
+      ]),
+    ).toContain('scanned images');
   });
 });
