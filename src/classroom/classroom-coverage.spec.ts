@@ -197,7 +197,7 @@ describe('catch-up helpers', () => {
       summary: 'two',
       steps: [{ id: 'x', title: 'B' }],
       examples: [2],
-      followUpQuestion: null,
+      followUpQuestion: null as string | null,
       sources: [
         { documentId: 'a', chunkIndex: 4 },
         { documentId: 'a', chunkIndex: 5 },
