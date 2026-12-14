@@ -11,6 +11,9 @@ export interface TextExtractionResult {
   method: TextExtractionMethod;
   charCount: number;
   likelyScanned: boolean;
+  /** PDFs only: how many pages were read and how many the file has, so a caller can say when the end was not read. */
+  pagesRead?: number;
+  totalPages?: number;
 }
 
 const SCANNED_PDF_CHAR_THRESHOLD = 20;
@@ -68,7 +71,7 @@ export class TextExtractionService {
     const text = this.sanitize(textParts.join('\n\n'));
 
     if (text.length >= SCANNED_PDF_CHAR_THRESHOLD) {
-      return { text, method: 'PDF_TEXT_LAYER', charCount: text.length, likelyScanned: false };
+      return { text, method: 'PDF_TEXT_LAYER', charCount: text.length, likelyScanned: false, pagesRead: pagesToRead, totalPages: pdf.numPages };
     }
 
     // No usable text layer — render pages as images and OCR them.
@@ -78,6 +81,7 @@ export class TextExtractionService {
       method: ocrText ? 'OCR' : 'PDF_TEXT_LAYER',
       charCount: ocrText.length,
       likelyScanned: ocrText.length < SCANNED_PDF_CHAR_THRESHOLD,
+      totalPages: pdf.numPages,
     };
   }
 
