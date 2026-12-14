@@ -1,0 +1,388 @@
+import {
+  BadGatewayException,
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  StudyPlanBuilderService,
+  lagosToday,
+} from './study-plan-builder.service';
+
+jest.mock('../classification/services/text-extraction.service', () => ({
+  TextExtractionService: class TextExtractionService {},
+}));
+jest.mock('../provider/services/ai.service', () => ({
+  AIService: class AIService {},
+}));
+jest.mock('../upload/upload.service', () => ({
+  UploadService: class UploadService {},
+}));
+
+const bodyText = (n: number) =>
+  Array.from(
+    { length: n },
+    (_, i) =>
+      `CHAPTER ${i + 1} TOPIC ${i + 1}\n${`Topic ${i + 1} explains an idea in detail with definitions and examples. `.repeat(40)}`,
+  ).join('\n');
+const premium = {
+  isPremium: true,
+  premiumUntil: new Date(Date.now() + 86_400_000),
+  role: 'STUDENT',
+  email: 'a@b.c',
+};
+const NOW = new Date('2026-11-02T09:00:00Z'); // Monday 2 Nov 2026 in Lagos
+
+describe('StudyPlanBuilderService', () => {
+  let prisma: any;
+  let store: Map<string, any>;
+  let cache: any;
+  let ai: any;
+  let uploads: any;
+  let extractor: any;
+  let service: StudyPlanBuilderService;
+
+  // A model that answers the syllabus prompt (one topic per chunk numbered 1) and the task prompt (exactly what was asked).
+  const smart = (prompt: string) => {
+    if (prompt.includes('"topics"')) {
+      const chunks = [...prompt.matchAll(/^\[(\d+)\] \(([^)]*)\)/gm)];
+      return JSON.stringify({
+        topics: chunks.map((m) => ({
+          chunk: Number(m[1]),
+          title: m[2],
+          summary: 's',
+          subtopics: [`${m[2]} basics`],
+          complexity: 2,
+          calculations: false,
+        })),
+      });
+    }
+    const days = [
+      ...prompt.matchAll(
+        /^DAY (\d+) \([^)]*\)\nTopics:\n((?:  - .*\n(?:    .*\n)?)+)Activities, in this order:\n((?:  \d+\. [A-Z_]+ .*\n?)+)/gm,
+      ),
+    ];
+    return JSON.stringify({
+      days: days.map((d) => {
+        const title =
+          /  - ([^\[\n]+?)(?: \[|\n| Summary)/.exec(d[2])?.[1] ?? 'the course';
+        return {
+          day: Number(d[1]),
+          activities: [...d[3].matchAll(/\d+\. ([A-Z_]+) /g)].map((k) => ({
+            kind: k[1],
+            text: `Work on ${title}: read it, write the key definitions and check yourself on them.`,
+          })),
+          outcome: `By the end of the session you should be able to explain ${title}.`,
+        };
+      }),
+    });
+  };
+
+  beforeEach(() => {
+    store = new Map();
+    prisma = {
+      user: { findUnique: jest.fn().mockResolvedValue(premium) },
+      studyMaterial: { findUnique: jest.fn() },
+      studyPlan: {
+        updateMany: jest.fn(),
+        create: jest.fn(async ({ data }: any) => ({ id: 'plan1', ...data })),
+      },
+      $transaction: jest.fn((fn: any) => fn(prisma)),
+    };
+    cache = {
+      get: jest.fn(async (k: string) => store.get(k) ?? null),
+      set: jest.fn(async (k: string, v: any) => {
+        store.set(k, JSON.parse(JSON.stringify(v)));
+      }),
+    };
+    ai = {
+      generate: jest.fn(async (p: string) => ({
+        providerUsed: 'x',
+        modelUsed: 'm',
+        isUncertain: false,
+        text: smart(p),
+      })),
+    };
+    uploads = {
+      downloadFile: jest.fn().mockResolvedValue(Buffer.from('file')),
+    };
+    extractor = {
+      extractText: jest.fn().mockResolvedValue({
+        text: bodyText(6),
+        method: 'PDF_TEXT_LAYER',
+        charCount: 1,
+        likelyScanned: false,
+        pagesRead: 30,
+        totalPages: 30,
+      }),
+    };
+    service = new StudyPlanBuilderService(
+      prisma,
+      cache,
+      ai,
+      uploads,
+      extractor,
+    );
+  });
+
+  const syllabus = (text = bodyText(6)) =>
+    service.extractSyllabus('u', { course: 'MME 311 Materials', text });
+  const build = (s: any, over: any = {}) =>
+    service.buildPlan(
+      'u',
+      {
+        syllabusId: s.syllabusId,
+        course: 'x',
+        courseCode: 'MME 311',
+        examDate: '2026-12-14',
+        hoursPerDay: 2,
+        studyWeekdays: [0, 1, 2, 3, 4, 5, 6],
+        topics: s.topics.map((t: any) => ({
+          id: t.id,
+          title: t.title,
+          subtopics: t.subtopics,
+        })),
+        ...over,
+      },
+      NOW,
+    );
+
+  it('is Premium only, for both steps', async () => {
+    prisma.user.findUnique.mockResolvedValue({
+      isPremium: false,
+      premiumUntil: null,
+      role: 'STUDENT',
+      email: 'a@b.c',
+    });
+    await expect(syllabus()).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.buildPlan('u', {} as any, NOW)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(ai.generate).not.toHaveBeenCalled();
+  });
+
+  it('turns a pasted outline into reviewable topics with subtopics, keeping the extracted text server-side', async () => {
+    const s = await syllabus();
+    expect(s.source).toMatchObject({ kind: 'PASTE', pagesRead: null });
+    expect(s.topics.length).toBeGreaterThanOrEqual(5);
+    expect(s.topics[0]).toMatchObject({
+      id: 't1',
+      subtopics: expect.any(Array),
+    });
+    expect(JSON.stringify(s.topics)).not.toContain('excerpt');
+    expect([...store.keys()][0]).toBe(`studyplan:syllabus:u:${s.syllabusId}`);
+    expect(
+      store.get([...store.keys()][0]).topics[0].excerpt.length,
+    ).toBeGreaterThan(50);
+  });
+
+  it('falls back to the headings for a part the AI could not read, and says so', async () => {
+    let n = 0;
+    ai.generate.mockImplementation(async (p: string) => {
+      n += 1;
+      if (n === 1 && p.includes('"topics"')) throw new Error('down');
+      return { providerUsed: 'x', text: smart(p) };
+    });
+    const s = await syllabus(bodyText(30));
+    expect(s.warnings.join(' ')).toMatch(/could not be analysed by the AI/);
+    expect(s.topics.length).toBeGreaterThan(10);
+  });
+
+  it('fails clearly, using nothing, when the AI is down for every part', async () => {
+    ai.generate.mockResolvedValue({ providerUsed: 'none', text: '' });
+    await expect(syllabus()).rejects.toBeInstanceOf(BadGatewayException);
+  });
+
+  it('rejects material with too little readable text', async () => {
+    await expect(syllabus('short')).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('re-reads a library PDF in full, and warns when pages were left out', async () => {
+    prisma.studyMaterial.findUnique.mockResolvedValue({
+      id: 'm',
+      title: 'Notes',
+      fileUrl: 'u',
+      fileType: 'application/pdf',
+      isPublic: true,
+      userId: 'o',
+      isDeleted: false,
+      extractedText: 'old',
+    });
+    extractor.extractText.mockResolvedValue({
+      text: bodyText(6),
+      method: 'PDF_TEXT_LAYER',
+      charCount: 1,
+      likelyScanned: false,
+      pagesRead: 400,
+      totalPages: 520,
+    });
+    const s = await service.extractSyllabus('u', {
+      course: 'C',
+      materialId: 'm',
+    });
+    expect(extractor.extractText).toHaveBeenCalledWith(
+      expect.anything(),
+      'application/pdf',
+      { pdfPageLimit: 400 },
+    );
+    expect(s.warnings.join(' ')).toMatch(/first 400 of 520 pages/);
+    expect(s.source).toMatchObject({ kind: 'LIBRARY', totalPages: 520 });
+  });
+
+  it("uses the saved text, with a warning, when the library file cannot be read again; and hides other users' private materials", async () => {
+    prisma.studyMaterial.findUnique.mockResolvedValue({
+      id: 'm',
+      title: 'Notes',
+      fileUrl: 'u',
+      fileType: 'pdf',
+      isPublic: true,
+      userId: 'o',
+      isDeleted: false,
+      extractedText: bodyText(6),
+    });
+    uploads.downloadFile.mockRejectedValue(new Error('r2'));
+    const s = await service.extractSyllabus('u', {
+      course: 'C',
+      materialId: 'm',
+    });
+    expect(s.warnings.join(' ')).toMatch(/may not cover the whole document/);
+    prisma.studyMaterial.findUnique.mockResolvedValue({
+      id: 'm',
+      isPublic: false,
+      userId: 'other',
+      isDeleted: false,
+    });
+    await expect(
+      service.extractSyllabus('u', { course: 'C', materialId: 'm' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('builds a plan: server schedule, AI tasks, saved as the active plan with the existing shape', async () => {
+    const s = await syllabus();
+    const out = await build(s);
+    const data = prisma.studyPlan.create.mock.calls[0][0].data;
+    expect(prisma.studyPlan.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'u', active: true },
+      data: { active: false },
+    });
+    expect(data).toMatchObject({
+      userId: 'u',
+      subject: 'MME 311 – MME 311 Materials',
+      daysAvailable: 43,
+      hoursPerDay: 2,
+      active: true,
+    });
+    expect(data.startDate.toISOString()).toBe('2026-11-01T23:00:00.000Z'); // Lagos midnight
+    expect(data.examDate.toISOString()).toBe('2026-12-14T00:00:00.000Z');
+    const entries = data.entries;
+    expect(entries).toHaveLength(43);
+    expect(entries[42]).toMatchObject({ type: 'EXAM', tasks: [] });
+    expect(
+      entries.filter((e: any) => e.type === 'RECAP').length,
+    ).toBeGreaterThan(3);
+    expect(entries.filter((e: any) => e.type === 'FINAL')).toHaveLength(5);
+    const study = entries.filter((e: any) => e.activities.length);
+    expect(
+      study.every(
+        (e: any) =>
+          e.aiWritten && e.tasks.length === e.activities.length && e.outcome,
+      ),
+    ).toBe(true);
+    expect(entries[0].planInfo).toMatchObject({
+      version: 1,
+      courseCode: 'MME 311',
+      fallbackDays: 0,
+      summary: { finalDays: 5 },
+    });
+    expect(out.fallbackDays).toBe(0);
+  });
+
+  it('the AI cannot change the schedule: a day with wrong activities is written from the syllabus instead', async () => {
+    const s = await syllabus();
+    ai.generate.mockImplementation(async (p: string) => {
+      if (p.includes('"topics"')) return { providerUsed: 'x', text: smart(p) };
+      const good = JSON.parse(smart(p));
+      good.days.forEach((d: any, i: number) => {
+        if (i % 2 === 0) d.activities.reverse();
+      }); // every other day reordered
+      return { providerUsed: 'x', text: JSON.stringify(good) };
+    });
+    const out = await build(s);
+    const entries = prisma.studyPlan.create.mock.calls[0][0].data.entries;
+    expect(out.fallbackDays).toBeGreaterThan(0);
+    const kinds: Record<string, string[]> = {
+      LEARN: ['LEARN', 'UNDERSTAND', 'RECALL', 'PRACTICE'],
+      PRACTICE: ['PRACTICE', 'CONCEPT_QUESTIONS', 'REVIEW_MISTAKES', 'RECALL'],
+      RECAP: ['WEEK_REVIEW', 'RECALL', 'CONCEPT_QUESTIONS', 'WEAK_AREAS'],
+    };
+    for (const e of entries.filter(
+      (x: any) => x.activities.length && !x.aiWritten && kinds[x.type],
+    ))
+      expect(e.activities.map((a: any) => a.kind)).toEqual(kinds[e.type]);
+    expect(out.warnings.join(' ')).toMatch(/plainer instructions/);
+    expect(entries.length).toBe(43);
+  });
+
+  it('retries days that came back wrong once before using the fallback', async () => {
+    const s = await syllabus();
+    let first = true;
+    ai.generate.mockImplementation(async (p: string) => {
+      if (p.includes('"topics"')) return { providerUsed: 'x', text: smart(p) };
+      if (first) {
+        first = false;
+        return { providerUsed: 'x', text: '{"days":[]}' };
+      }
+      return { providerUsed: 'x', text: smart(p) };
+    });
+    const out = await build(s);
+    expect(out.fallbackDays).toBeLessThan(5);
+  });
+
+  it('saves nothing when the AI is mostly down', async () => {
+    const s = await syllabus();
+    ai.generate.mockResolvedValue({ providerUsed: 'none', text: '' });
+    await expect(build(s)).rejects.toBeInstanceOf(BadGatewayException);
+    expect(prisma.studyPlan.create).not.toHaveBeenCalled();
+    expect(prisma.studyPlan.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('records topics the student removed, and applies renames', async () => {
+    const s = await syllabus();
+    const keep = s.topics.slice(1).map((t: any, i: number) => ({
+      id: t.id,
+      title: i === 0 ? '  Renamed <b>topic</b> ' : t.title,
+      subtopics: t.subtopics,
+    }));
+    const out = await build(s, { topics: keep });
+    const info =
+      prisma.studyPlan.create.mock.calls[0][0].data.entries[0].planInfo;
+    expect(info.excluded).toEqual([
+      { id: s.topics[0].id, title: s.topics[0].title },
+    ]);
+    expect(info.topics[0].title).toBe('Renamed topic');
+    expect(out.warnings.join(' ')).toMatch(/You removed 1 topic/);
+  });
+
+  it('rejects an expired syllabus, an empty one, and impossible dates, without spending the AI', async () => {
+    const s = await syllabus();
+    const calls = ai.generate.mock.calls.length;
+    await expect(build({ ...s, syllabusId: 'nope' })).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    await expect(
+      build(s, { topics: [{ id: 'zzz', title: 'x', subtopics: [] }] }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(build(s, { examDate: '2026-11-02' })).rejects.toThrow(
+      /after today/,
+    );
+    await expect(build(s, { examDate: '2026-11-03' })).rejects.toThrow(
+      /fewer than 2 study days/,
+    );
+    expect(ai.generate.mock.calls.length).toBe(calls);
+  });
+
+  it('uses the Lagos calendar date, not the server date', () => {
+    expect(lagosToday(new Date('2026-11-01T23:30:00Z'))).toBe('2026-11-02');
+    expect(lagosToday(new Date('2026-11-02T22:59:00Z'))).toBe('2026-11-02');
+  });
+});
