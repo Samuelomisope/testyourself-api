@@ -82,8 +82,14 @@ describe('StudyPlanBuilderService', () => {
     store = new Map();
     prisma = {
       user: { findUnique: jest.fn().mockResolvedValue(premium) },
-      studyMaterial: { findUnique: jest.fn() },
+      studyMaterial: {
+        findUnique: jest.fn(),
+        findFirst: jest.fn(),
+        count: jest.fn(),
+      },
+      flashcardDeck: { findMany: jest.fn() },
       studyPlan: {
+        findFirst: jest.fn(),
         updateMany: jest.fn(),
         create: jest.fn(async ({ data }: any) => ({ id: 'plan1', ...data })),
       },
@@ -265,6 +271,7 @@ describe('StudyPlanBuilderService', () => {
       where: { userId: 'u', active: true },
       data: { active: false },
     });
+    expect(data.sourceMaterialId).toBeNull();
     expect(data).toMatchObject({
       userId: 'u',
       subject: 'MME 311 – MME 311 Materials',
@@ -288,7 +295,7 @@ describe('StudyPlanBuilderService', () => {
           e.aiWritten && e.tasks.length === e.activities.length && e.outcome,
       ),
     ).toBe(true);
-    expect(entries[0].planInfo).toMatchObject({
+    expect(data.meta).toMatchObject({
       version: 1,
       courseCode: 'MME 311',
       fallbackDays: 0,
@@ -354,8 +361,7 @@ describe('StudyPlanBuilderService', () => {
       subtopics: t.subtopics,
     }));
     const out = await build(s, { topics: keep });
-    const info =
-      prisma.studyPlan.create.mock.calls[0][0].data.entries[0].planInfo;
+    const info = prisma.studyPlan.create.mock.calls[0][0].data.meta;
     expect(info.excluded).toEqual([
       { id: s.topics[0].id, title: s.topics[0].title },
     ]);
@@ -379,6 +385,118 @@ describe('StudyPlanBuilderService', () => {
       /fewer than 2 study days/,
     );
     expect(ai.generate.mock.calls.length).toBe(calls);
+  });
+
+  it('saves the syllabus and warnings on the plan, and the library material it came from', async () => {
+    prisma.studyMaterial.findUnique.mockResolvedValue({
+      id: 'mat1',
+      title: 'Notes',
+      fileUrl: 'u',
+      fileType: 'application/pdf',
+      isPublic: true,
+      userId: 'o',
+      isDeleted: false,
+      extractedText: '',
+    });
+    const s = await service.extractSyllabus('u', {
+      course: 'C',
+      materialId: 'mat1',
+    });
+    await build(s);
+    const data = prisma.studyPlan.create.mock.calls[0][0].data;
+    expect(data.sourceMaterialId).toBe('mat1');
+    expect(data.meta).toMatchObject({
+      version: 1,
+      courseCode: 'MME 311',
+      topics: expect.any(Array),
+      source: { kind: 'LIBRARY', materialId: 'mat1' },
+    });
+    expect(data.entries[0].planInfo).toBeUndefined();
+  });
+
+  describe('progress and resources', () => {
+    const plan = {
+      id: 'p',
+      userId: 'u',
+      startDate: new Date('2026-11-01T23:00:00Z'),
+      examDate: new Date('2026-12-14T00:00:00Z'),
+      entries: [{ day: 1, type: 'LEARN', tasks: ['a'], topicIds: ['t1'] }],
+      completedTasks: { '1': [0] },
+      meta: { courseCode: 'MME 311', topics: [{ id: 't1', title: 'One' }] },
+      sourceMaterialId: 'mat1',
+    };
+
+    it("reports progress for the student's own plan only", async () => {
+      prisma.studyPlan.findFirst.mockResolvedValue(plan);
+      const p = await service.getProgress(
+        'u',
+        'p',
+        new Date('2026-11-02T10:00:00Z'),
+      );
+      expect(prisma.studyPlan.findFirst).toHaveBeenCalledWith({
+        where: { id: 'p', userId: 'u' },
+      });
+      expect(p.overall.percent).toBe(100);
+      expect(p.topics[0]).toMatchObject({ id: 't1', status: 'DONE' });
+      prisma.studyPlan.findFirst.mockResolvedValue(null);
+      await expect(service.getProgress('u', 'other')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      await expect(service.getResources('u', 'other')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+
+    it('shows only resources that exist, with counts', async () => {
+      prisma.studyPlan.findFirst.mockResolvedValue(plan);
+      prisma.studyMaterial.findFirst.mockResolvedValue({
+        id: 'mat1',
+        title: 'Notes',
+      });
+      prisma.studyMaterial.count.mockResolvedValue(3);
+      prisma.flashcardDeck.findMany.mockResolvedValue([
+        { id: 'd1', title: 'Deck' },
+      ]);
+      const r = await service.getResources('u', 'p');
+      expect(r).toEqual({
+        courseCode: 'MME 311',
+        material: { id: 'mat1', title: 'Notes' },
+        pastQuestions: { available: true, count: 3, course: 'MME 311' },
+        flashcards: {
+          available: true,
+          count: 1,
+          decks: [{ id: 'd1', title: 'Deck' }],
+        },
+      });
+      const where = prisma.studyMaterial.count.mock.calls[0][0].where;
+      expect(where.isPastQuestion).toBe(true);
+      expect(JSON.stringify(where)).toContain('MME311');
+    });
+
+    it('says plainly when there is nothing, instead of inventing links', async () => {
+      prisma.studyPlan.findFirst.mockResolvedValue({
+        ...plan,
+        meta: {},
+        sourceMaterialId: null,
+      });
+      const r = await service.getResources('u', 'p');
+      expect(r).toEqual({
+        courseCode: null,
+        material: null,
+        pastQuestions: { available: false, count: 0, course: null },
+        flashcards: { available: false, count: 0, decks: [] },
+      });
+      expect(prisma.studyMaterial.count).not.toHaveBeenCalled();
+      expect(prisma.flashcardDeck.findMany).not.toHaveBeenCalled();
+    });
+
+    it('does not offer a material that was deleted', async () => {
+      prisma.studyPlan.findFirst.mockResolvedValue(plan);
+      prisma.studyMaterial.findFirst.mockResolvedValue(null);
+      prisma.studyMaterial.count.mockResolvedValue(0);
+      prisma.flashcardDeck.findMany.mockResolvedValue([]);
+      expect((await service.getResources('u', 'p')).material).toBeNull();
+    });
   });
 
   it('uses the Lagos calendar date, not the server date', () => {

@@ -13,6 +13,7 @@ import { AIService as ProviderAIService } from '../provider/services/ai.service'
 import { UploadService } from '../upload/upload.service';
 import { TextExtractionService } from '../classification/services/text-extraction.service';
 import { PREMIUM_SELECT, hasPremiumAccess } from '../common/premium-access';
+import { computeProgress } from './study-plan-progress';
 import { mapLimit } from '../classroom/classroom-coverage';
 import { ScheduleError, buildSchedule } from './study-plan-schedule';
 import {
@@ -44,6 +45,7 @@ const DOCX =
 
 export type SourceInfo = {
   kind: 'LIBRARY' | 'UPLOAD' | 'PASTE';
+  materialId?: string | null;
   title: string;
   chars: number;
   pagesRead: number | null;
@@ -311,7 +313,6 @@ export class StudyPlanBuilderService {
       fallbackDays,
       studyWeekdays: input.studyWeekdays,
     };
-    (entries[0] as Record<string, unknown>).planInfo = planInfo;
 
     const subject = input.courseCode
       ? `${input.courseCode} – ${cached.course}`
@@ -331,6 +332,8 @@ export class StudyPlanBuilderService {
           startDate: new Date(`${today}T00:00:00+01:00`),
           entries: entries as never,
           active: true,
+          meta: planInfo as never,
+          sourceMaterialId: cached.source.materialId ?? null,
         },
       });
     });
@@ -341,6 +344,93 @@ export class StudyPlanBuilderService {
       aiDays: planInfo.aiDays,
       fallbackDays,
     };
+  }
+
+  /** Progress for one of the student's plans, calculated from its days and ticked tasks. */
+  async getProgress(userId: string, planId: string, now = new Date()) {
+    const plan = await this.prisma.studyPlan.findFirst({
+      where: { id: planId, userId },
+    });
+    if (!plan) throw new NotFoundException('Study plan not found.');
+    return computeProgress(plan, now);
+  }
+
+  /**
+   * What UniLib actually has for this plan, so the app only shows links that lead somewhere: the source material, past questions for the
+   * course code, and flashcard decks made from the material. Nothing here is guessed.
+   */
+  async getResources(userId: string, planId: string) {
+    const plan = await this.prisma.studyPlan.findFirst({
+      where: { id: planId, userId },
+    });
+    if (!plan) throw new NotFoundException('Study plan not found.');
+    const meta = (
+      plan.meta && typeof plan.meta === 'object' ? plan.meta : {}
+    ) as { courseCode?: string | null; source?: { title?: string } };
+    const visible = [{ isPublic: true }, { userId }];
+
+    let material: { id: string; title: string } | null = null;
+    if (plan.sourceMaterialId) {
+      const row = await this.prisma.studyMaterial.findFirst({
+        where: { id: plan.sourceMaterialId, isDeleted: false, OR: visible },
+        select: { id: true, title: true },
+      });
+      material = row ?? null;
+    }
+
+    const code = (meta.courseCode ?? '').trim();
+    let pastQuestions: {
+      available: boolean;
+      count: number;
+      course: string | null;
+    } = { available: false, count: 0, course: code || null };
+    if (code) {
+      const variants = [
+        ...new Set([
+          code,
+          code.replace(/\s+/g, ''),
+          code.replace(/^([A-Za-z]+)\s*(\d)/, '$1 $2'),
+        ]),
+      ];
+      const count = await this.prisma.studyMaterial.count({
+        where: {
+          isPastQuestion: true,
+          isDeleted: false,
+          classificationStatus: { not: 'DUPLICATE' },
+          AND: [
+            { OR: visible },
+            {
+              OR: variants.flatMap((v) => [
+                {
+                  courseRef: {
+                    code: { equals: v, mode: 'insensitive' as const },
+                  },
+                },
+                { course: { contains: v, mode: 'insensitive' as const } },
+              ]),
+            },
+          ],
+        },
+      });
+      pastQuestions = { available: count > 0, count, course: code };
+    }
+
+    let flashcards: {
+      available: boolean;
+      count: number;
+      decks: Array<{ id: string; title: string }>;
+    } = { available: false, count: 0, decks: [] };
+    if (plan.sourceMaterialId) {
+      const decks = await this.prisma.flashcardDeck.findMany({
+        where: { sourceMaterialId: plan.sourceMaterialId, OR: visible },
+        select: { id: true, title: true },
+        orderBy: { createdAt: 'desc' },
+        take: 3,
+      });
+      flashcards = { available: decks.length > 0, count: decks.length, decks };
+    }
+
+    return { material, pastQuestions, flashcards, courseCode: code || null };
   }
 
   /** The AI writes the tasks a few days at a time. Days that come back wrong get one more try, then are left for the fallback. */
@@ -429,6 +519,7 @@ export class StudyPlanBuilderService {
       }
       source = {
         kind: 'LIBRARY',
+        materialId: material.id,
         title: clean(material.title, 150),
         chars: 0,
         pagesRead,
