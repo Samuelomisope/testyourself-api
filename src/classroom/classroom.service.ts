@@ -24,6 +24,8 @@ import { assembleFinal, buildFinalMarkPrompt, buildFinalPrompt, FINAL_STEP_INDEX
 import { buildAssessmentPrompt, buildMarkPrompt, markAttempt, parseAssessment, parseMark, publicQuestions, readStoredQuestions, revealResults, Response, StoredQuestion } from './classroom-assessment';
 
 const FOLDER = 'classroom';
+// A lesson teaches the whole document, so a readable PDF is read up to this many pages (classification keeps its own, smaller limit). Scanned pages are still limited, because reading them is slow.
+const CLASSROOM_PDF_PAGE_LIMIT = 400;
 const MAX_FILE_BYTES = 15 * 1024 * 1024; // Reuses the existing /ai upload cap.
 // Stored text per document. Only the top retrieved chunks reach the model, so this can be much
 // larger than the prompt budget. Override with CLASSROOM_MAX_EXTRACTED_CHARS (minimum 12,000).
@@ -738,9 +740,26 @@ export class ClassroomService {
       const text = buffer.toString('utf8').replace(/\u0000/g, '').trim();
       return { text, method: 'TEXT' };
     }
-    const result = await this.extractor.extractText(buffer, mimeType);
+    const result = await this.extractor.extractText(buffer, mimeType, { pdfPageLimit: CLASSROOM_PDF_PAGE_LIMIT });
     if (result.likelyScanned && !result.text.trim()) throw new BadRequestException('Could not read text from this document.');
     return { text: result.text, method: result.method };
+  }
+
+  /**
+   * A lesson made from general knowledge ignores its materials. When a document becomes ready in such a lesson and there is no plan yet,
+   * the lesson switches to the student's notes (or UniLib materials) so the plan and the tutor use what they added. A lesson that already
+   * has a plan is left alone, because rebuilding it would throw away progress. Never fails the upload.
+   */
+  private async useNotesForLesson(documentId: string): Promise<void> {
+    try {
+      const doc = await this.db.classroomDocument.findUnique({ where: { id: documentId }, select: { sessionId: true, source: true, session: { select: { sourceMode: true, outline: true } } } });
+      const session = doc?.session;
+      if (!doc || !session || session.sourceMode !== ClassroomSourceMode.GENERAL ) return;
+      if (Array.isArray(session.outline) && session.outline.length) return;
+      await this.db.classroomSession.updateMany({ where: { id: doc.sessionId, sourceMode: ClassroomSourceMode.GENERAL }, data: { sourceMode: doc.source === ClassroomDocumentSource.STUDY_MATERIAL ? ClassroomSourceMode.LIBRARY : ClassroomSourceMode.UPLOADED } });
+    } catch (error) {
+      this.logger.warn(`Classroom lesson not switched to notes (${documentId}): ${this.safeError(error)}`);
+    }
   }
 
   private async saveExtracted(documentId: string, rawText: string, method: string, limit = MAX_TEXT) {
@@ -753,6 +772,7 @@ export class ClassroomService {
       await tx.classroomDocumentChunk.createMany({ data: chunks.map((chunk, chunkIndex) => ({ documentId, chunkIndex, heading: chunk.heading, text: chunk.text })) });
       await tx.classroomDocument.update({ where: { id: documentId }, data: { status: ClassroomDocumentStatus.READY, extractionMethod: method, extractedChars: text.length, totalChars: full.length, failureCode: null } });
     });
+    await this.useNotesForLesson(documentId);
     const saved = await this.db.classroomDocument.findUnique({ where: { id: documentId }, select: { id: true, source: true, sourceMaterialId: true, originalName: true, mimeType: true, byteSize: true, status: true, extractionMethod: true, extractedChars: true, totalChars: true, createdAt: true, updatedAt: true } });
     return saved && full.length > text.length ? { ...saved, truncated: true } : saved;
   }
