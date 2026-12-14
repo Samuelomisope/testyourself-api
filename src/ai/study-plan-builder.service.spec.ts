@@ -107,16 +107,14 @@ describe('StudyPlanBuilderService', () => {
       downloadFile: jest.fn().mockResolvedValue(Buffer.from('file')),
     };
     extractor = {
-      extractText: jest
-        .fn()
-        .mockResolvedValue({
-          text: bodyText(6),
-          method: 'PDF_TEXT_LAYER',
-          charCount: 1,
-          likelyScanned: false,
-          pagesRead: 30,
-          totalPages: 30,
-        }),
+      extractText: jest.fn().mockResolvedValue({
+        text: bodyText(6),
+        method: 'PDF_TEXT_LAYER',
+        charCount: 1,
+        likelyScanned: false,
+        pagesRead: 30,
+        totalPages: 30,
+      }),
     };
     service = new StudyPlanBuilderService(
       prisma,
@@ -312,11 +310,15 @@ describe('StudyPlanBuilderService', () => {
     const out = await build(s);
     const entries = prisma.studyPlan.create.mock.calls[0][0].data.entries;
     expect(out.fallbackDays).toBeGreaterThan(0);
-    const fb = entries.find((e: any) => e.activities.length && !e.aiWritten);
-    expect(fb.activities.map((a: any) => a.kind)).toEqual(
-      fb.activities.map((a: any) => a.kind),
-    const kinds: Record<string, string[]> = { LEARN: ['LEARN', 'UNDERSTAND', 'RECALL', 'PRACTICE'], PRACTICE: ['PRACTICE', 'CONCEPT_QUESTIONS', 'REVIEW_MISTAKES', 'RECALL'], RECAP: ['WEEK_REVIEW', 'RECALL', 'CONCEPT_QUESTIONS', 'WEAK_AREAS'] };
-    for (const e of entries.filter((x: any) => x.activities.length && !x.aiWritten && kinds[x.type])) expect(e.activities.map((a: any) => a.kind)).toEqual(kinds[e.type]);
+    const kinds: Record<string, string[]> = {
+      LEARN: ['LEARN', 'UNDERSTAND', 'RECALL', 'PRACTICE'],
+      PRACTICE: ['PRACTICE', 'CONCEPT_QUESTIONS', 'REVIEW_MISTAKES', 'RECALL'],
+      RECAP: ['WEEK_REVIEW', 'RECALL', 'CONCEPT_QUESTIONS', 'WEAK_AREAS'],
+    };
+    for (const e of entries.filter(
+      (x: any) => x.activities.length && !x.aiWritten && kinds[x.type],
+    ))
+      expect(e.activities.map((a: any) => a.kind)).toEqual(kinds[e.type]);
     expect(out.warnings.join(' ')).toMatch(/plainer instructions/);
     expect(entries.length).toBe(43);
   });
@@ -346,13 +348,11 @@ describe('StudyPlanBuilderService', () => {
 
   it('records topics the student removed, and applies renames', async () => {
     const s = await syllabus();
-    const keep = s.topics
-      .slice(1)
-      .map((t: any, i: number) => ({
-        id: t.id,
-        title: i === 0 ? '  Renamed <b>topic</b> ' : t.title,
-        subtopics: t.subtopics,
-      }));
+    const keep = s.topics.slice(1).map((t: any, i: number) => ({
+      id: t.id,
+      title: i === 0 ? '  Renamed <b>topic</b> ' : t.title,
+      subtopics: t.subtopics,
+    }));
     const out = await build(s, { topics: keep });
     const info =
       prisma.studyPlan.create.mock.calls[0][0].data.entries[0].planInfo;
