@@ -328,6 +328,18 @@ async buildStudyPlan(@Body() body: Record<string, unknown>, @CurrentUser() user:
   return this.planBuilder.buildPlan(user.sub, { syllabusId, course, courseCode, examDate, hoursPerDay, studyWeekdays: [...new Set(days)], topics: confirmed });
 }
 
+@Get('study-plan/:id/progress')
+@Throttle({ default: { limit: 30, ttl: 60_000 } })
+async getStudyPlanProgress(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+  return this.planBuilder.getProgress(user.sub, validateMaterialId(id) as string);
+}
+
+@Get('study-plan/:id/resources')
+@Throttle({ default: { limit: 20, ttl: 60_000 } })
+async getStudyPlanResources(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+  return this.planBuilder.getResources(user.sub, validateMaterialId(id) as string);
+}
+
 @Get('study-plan/current')
 async getCurrentStudyPlan(@CurrentUser() user: AuthUser) {
   return this.aiService.getCurrentStudyPlan(user.sub);

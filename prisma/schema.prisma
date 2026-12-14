@@ -723,7 +723,12 @@ model StudyPlan {
   createdAt    DateTime @default(now())
   active       Boolean  @default(true)
   completedTasks Json  @default("{}")
+  // Full exam plans only: the confirmed syllabus, course code, study weekdays and warnings (see study-plan-builder.service.ts).
+  meta         Json?
+  // The library material the plan was built from. Not a foreign key, so deleting a material can never break a plan.
+  sourceMaterialId String?
    @@index([userId, active])
+   @@index([sourceMaterialId])
 }
 
 model ChatSession {
