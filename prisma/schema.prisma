@@ -1182,3 +1182,18 @@ model PracticeResult {
   @@index([userId, createdAt])
   @@index([planId])
 }
+
+// Who did what in the admin area. Field names only, never what was written. No foreign keys, so the record outlives the people in it.
+model AdminAuditLog {
+  id         String   @id @default(uuid())
+  adminId    String   @db.VarChar(64)
+  adminEmail String   @db.VarChar(200)
+  action     String   @db.VarChar(200)
+  targetId   String?  @db.VarChar(64)
+  fields     Json?
+  ip         String?  @db.VarChar(64)
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([adminId, createdAt])
+}

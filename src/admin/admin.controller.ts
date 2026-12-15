@@ -1,16 +1,24 @@
 import {
-  Controller, Get, Delete, Patch, Post, Body, Param, Query, UseGuards,
+  Controller, Get, Delete, Patch, Post, Body, Param, Query, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import { AdminService } from './admin.service';
 import { FeatureUsageService } from './feature-usage.service';
 import { AiUsageService } from './ai-usage.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AdminAuditInterceptor } from './admin-audit.interceptor';
 import { AdminGuard } from '../auth/admin.guard'; // adjust the path to wherever admin.guard.ts actually lives
 
 @Controller('admin')
 @UseGuards(JwtAuthGuard, AdminGuard)
+@UseInterceptors(AdminAuditInterceptor)
 export class AdminController {
   constructor(private readonly adminService: AdminService, private readonly featureUsage: FeatureUsageService, private readonly aiUsage: AiUsageService) {}
+
+  // ── Audit log: the latest admin changes, newest first ────────────────────
+  @Get('audit-log')
+  async getAuditLog(@Query('limit') limit?: string) {
+    return this.adminService.getAuditLog(limit);
+  }
 
   // ── Stats ────────────────────────────────────────────────────────────────
   @Get('stats')

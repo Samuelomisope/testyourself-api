@@ -8,6 +8,12 @@ import { StudyMaterialService } from '../study-material/study-material.service';
 export class AdminService {
   constructor(private readonly prisma: PrismaService, private readonly email: EmailService, private readonly studyMaterialService: StudyMaterialService,) {}
 
+  async getAuditLog(limitInput?: string) {
+    const n = Number(limitInput);
+    const take = Number.isInteger(n) && n >= 1 && n <= 200 ? n : 100;
+    return this.prisma.adminAuditLog.findMany({ orderBy: { createdAt: 'desc' }, take });
+  }
+
   async getStats() {
     const [users, materials, products, universities, reports, sellers, buyers, activeListings, soldListings] = await Promise.all([
       this.prisma.user.count(),
