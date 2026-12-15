@@ -11,6 +11,9 @@ export interface TextExtractionResult {
   method: TextExtractionMethod;
   charCount: number;
   likelyScanned: boolean;
+  /** PDFs only: how many pages were read and how many the file has, so a caller can say when the end was not read. */
+  pagesRead?: number;
+  totalPages?: number;
 }
 
 const SCANNED_PDF_CHAR_THRESHOLD = 20;
@@ -23,11 +26,12 @@ export class TextExtractionService {
 
   constructor(private readonly ocrService: OCRService) {}
 
-  async extractText(buffer: Buffer, mimeType: string): Promise<TextExtractionResult> {
+  /** `pdfPageLimit` lets a caller that teaches from the whole document read more than the default for a readable PDF. Scanned pages are still limited. */
+  async extractText(buffer: Buffer, mimeType: string, options: { pdfPageLimit?: number } = {}): Promise<TextExtractionResult> {
     try {
       switch (mimeType) {
         case 'application/pdf':
-          return await this.extractFromPdf(buffer);
+          return await this.extractFromPdf(buffer, options.pdfPageLimit);
         case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
           return await this.extractFromDocx(buffer);
         case 'image/jpeg':
@@ -49,12 +53,12 @@ export class TextExtractionService {
   // broke the already-working quiz/study-plan PDF flows (API/Worker version
   // mismatch). Reusing the proven approach avoids that entirely and gets
   // scanned-PDF OCR for free.
-  private async extractFromPdf(buffer: Buffer): Promise<TextExtractionResult> {
+  private async extractFromPdf(buffer: Buffer, pageLimit = TEXT_PAGE_LIMIT): Promise<TextExtractionResult> {
     const uint8Array = new Uint8Array(buffer);
     const loadingTask = pdfjsLib.getDocument({ data: uint8Array, useSystemFonts: true });
     const pdf = await loadingTask.promise;
 
-    const pagesToRead = Math.min(pdf.numPages, TEXT_PAGE_LIMIT);
+    const pagesToRead = Math.min(pdf.numPages, Math.max(1, Math.floor(pageLimit)));
     const textParts: string[] = [];
 
     for (let i = 1; i <= pagesToRead; i++) {
@@ -67,7 +71,7 @@ export class TextExtractionService {
     const text = this.sanitize(textParts.join('\n\n'));
 
     if (text.length >= SCANNED_PDF_CHAR_THRESHOLD) {
-      return { text, method: 'PDF_TEXT_LAYER', charCount: text.length, likelyScanned: false };
+      return { text, method: 'PDF_TEXT_LAYER', charCount: text.length, likelyScanned: false, pagesRead: pagesToRead, totalPages: pdf.numPages };
     }
 
     // No usable text layer — render pages as images and OCR them.
@@ -77,6 +81,7 @@ export class TextExtractionService {
       method: ocrText ? 'OCR' : 'PDF_TEXT_LAYER',
       charCount: ocrText.length,
       likelyScanned: ocrText.length < SCANNED_PDF_CHAR_THRESHOLD,
+      totalPages: pdf.numPages,
     };
   }
 

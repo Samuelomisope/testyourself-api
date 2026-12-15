@@ -145,6 +145,7 @@ model User {
   classroomUsage ClassroomUsage[]
   classroomAttempts ClassroomAttempt[]
   classroomMastery ClassroomMastery[]
+  practiceResults  PracticeResult[]
 }
 
 model PremiumPayment {
@@ -169,9 +170,13 @@ model RefreshToken {
   expiresAt  DateTime
   revokedAt  DateTime?
   deviceInfo String?
+  // One sign-in and every token rotated from it share a family. Showing a token that was already rotated again revokes the family.
+  familyId   String?
+  rotatedAt  DateTime?
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([familyId])
 }
 
 model Admin {
@@ -723,7 +728,12 @@ model StudyPlan {
   createdAt    DateTime @default(now())
   active       Boolean  @default(true)
   completedTasks Json  @default("{}")
+  // Full exam plans only: the confirmed syllabus, course code, study weekdays and warnings (see study-plan-builder.service.ts).
+  meta         Json?
+  // The library material the plan was built from. Not a foreign key, so deleting a material can never break a plan.
+  sourceMaterialId String?
    @@index([userId, active])
+   @@index([sourceMaterialId])
 }
 
 model ChatSession {
@@ -1152,4 +1162,23 @@ model AiUsageEvent {
 
   @@index([createdAt])
   @@index([userId, createdAt])
+}
+
+// The score of one past-question practice session. Saved only when the student finishes. When it was started from a study plan,
+// `topics` holds how many questions of each plan topic were asked and answered correctly. Deleted with the account and with
+// "Delete my learning data".
+model PracticeResult {
+  id         String   @id @default(uuid())
+  userId     String
+  materialId String
+  planId     String?
+  courseCode String?  @db.VarChar(20)
+  score      Int
+  total      Int
+  topics     Json?
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([planId])
 }

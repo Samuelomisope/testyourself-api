@@ -1,12 +1,14 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { OAuth2Client } from 'google-auth-library';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import { Logger } from '@nestjs/common';
 
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+/** A rotated token shown again inside this window is a retry from a bad network, not theft. */
+export const REUSE_GRACE_MS = 10_000;
 
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
@@ -61,13 +63,13 @@ export class AuthService {
     return this.issueTokens(user, deviceInfo);
   }
 
-  private async issueTokens(user: { id: string; email: string }, deviceInfo?: string) {
+  private async issueTokens(user: { id: string; email: string }, deviceInfo?: string, familyId?: string) {
     const accessToken = this.jwtService.sign(
       { sub: user.id, email: user.email },
       { expiresIn: '15m' },
     );
     const refreshToken = this.jwtService.sign(
-      { sub: user.id },
+      { sub: user.id, jti: randomUUID() },
       { secret: process.env.JWT_REFRESH_SECRET, expiresIn: '30d' },
     );
 
@@ -77,6 +79,7 @@ export class AuthService {
         tokenHash: hashToken(refreshToken),
         expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
         deviceInfo,
+        familyId: familyId ?? randomUUID(),
       },
     });
 
@@ -96,9 +99,20 @@ export class AuthService {
     const tokenHash = hashToken(refreshToken);
     const stored = await this.prisma.refreshToken.findUnique({ where: { tokenHash } });
 
-    if (!stored || stored.revokedAt || stored.expiresAt < new Date() || stored.userId !== payload.sub) {
+    if (!stored || stored.userId !== payload.sub) throw new UnauthorizedException('Session revoked or expired');
+    if (stored.rotatedAt) {
+      // This token was already exchanged for a newer one. Outside the grace window, someone other than the browser that
+      // rotated it is using it, so every session that came from the same sign-in is ended.
+      if (stored.familyId && Date.now() - stored.rotatedAt.getTime() > REUSE_GRACE_MS) {
+        const ended = await this.prisma.refreshToken.updateMany({
+          where: { familyId: stored.familyId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+        this.logger.warn(`Refresh token reuse detected for user ${stored.userId}; ended ${ended.count} session(s).`);
+      }
       throw new UnauthorizedException('Session revoked or expired');
     }
+    if (stored.revokedAt || stored.expiresAt < new Date()) throw new UnauthorizedException('Session revoked or expired');
 
     const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
     if (!user) throw new UnauthorizedException('User not found');
@@ -106,10 +120,10 @@ export class AuthService {
 
     const revoked = await this.prisma.refreshToken.updateMany({
       where: { id: stored.id, revokedAt: null, expiresAt: { gt: new Date() } },
-      data: { revokedAt: new Date() },
+      data: { revokedAt: new Date(), rotatedAt: new Date() },
     });
     if (revoked.count !== 1) throw new UnauthorizedException('Session revoked or expired');
-    const tokens = await this.issueTokens(user, deviceInfo ?? stored.deviceInfo ?? undefined);
+    const tokens = await this.issueTokens(user, deviceInfo ?? stored.deviceInfo ?? undefined, stored.familyId ?? undefined);
     await this.updateStreak(user.id);
     return tokens;
   }

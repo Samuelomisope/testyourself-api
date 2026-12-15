@@ -6,6 +6,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { AuthUser } from '../common/decorators/current-user.decorator';
 import { Throttle } from '@nestjs/throttler';
 import { StudyPlanCoachService } from './study-plan-coach.service';
+import { StudyPlanBuilderService } from './study-plan-builder.service';
 import { ActivityTrackingService } from '../activity/activity-tracking.service';
 import { validateUploadedFile } from '../common/file-signature';
 
@@ -17,6 +18,18 @@ const aiFileInterceptorOptions = {
   fileFilter: (_request: unknown, file: Express.Multer.File, callback: (error: Error | null, acceptFile: boolean) => void) => {
     if (!ALLOWED_AI_MIME_TYPES.has(file.mimetype)) {
       callback(new BadRequestException('Only PDF, JPEG, PNG, and WebP files are supported.'), false);
+      return;
+    }
+    callback(null, true);
+  },
+};
+
+const PLAN_MIME_TYPES = new Set(['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']);
+const planFileInterceptorOptions = {
+  limits: { fileSize: MAX_AI_FILE_SIZE },
+  fileFilter: (_request: unknown, file: Express.Multer.File, callback: (error: Error | null, acceptFile: boolean) => void) => {
+    if (!PLAN_MIME_TYPES.has(file.mimetype)) {
+      callback(new BadRequestException('Upload a PDF or Word (DOCX) file, or paste the course outline.'), false);
       return;
     }
     callback(null, true);
@@ -71,6 +84,7 @@ export class AiController {
  constructor(
      private readonly aiService: AiService,
      private readonly coachService: StudyPlanCoachService,
+     private readonly planBuilder: StudyPlanBuilderService,
      private readonly activity: ActivityTrackingService,
    ) {}
 
@@ -100,7 +114,7 @@ return result;
   // Generate quiz from an existing library material
  @Post('quiz/from-material')
 async generateQuizFromMaterial(
-  @Body() body: { materialId: string; count?: number; difficulty?: string },
+  @Body() body: { materialId: string; count?: number; difficulty?: string; planId?: string },
   @CurrentUser() user: AuthUser,
 ) {
   if (typeof body.materialId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.materialId)) {
@@ -114,6 +128,11 @@ async generateQuizFromMaterial(
     materialId: body.materialId,
     payload: { count, difficulty },
   });
+  const planId = body.planId == null ? null : validateMaterialId(body.planId);
+  const questions = (result as { questions?: Array<{ question?: string }> })?.questions;
+  if (planId && Array.isArray(questions)) {
+    return { ...(result as object), questions: await this.planBuilder.tagQuestions(user.sub, planId, questions) };
+  }
   return result;
  }
 
@@ -268,6 +287,68 @@ async generateStudyPlan(
   }
 
   return this.aiService.generateStudyPlan(user.sub, subject, daysAvailable, hoursPerDay, body.examDate, text, fileData, fileMimeType);
+}
+
+/** Premium: read a course material and list its topics and subtopics for the student to review. Nothing is scheduled yet. */
+@Post('study-plan/syllabus')
+@Throttle({ default: { limit: 4, ttl: 60_000 } })
+@UseInterceptors(FileInterceptor('file', planFileInterceptorOptions))
+async extractStudyPlanSyllabus(
+  @Body() body: { course?: string; materialId?: string; text?: string },
+  @UploadedFile() file: Express.Multer.File,
+  @CurrentUser() user: AuthUser,
+) {
+  const course = validateText(body.course, 'Course');
+  if (!course) throw new BadRequestException('Enter the course title.');
+  const materialId = validateMaterialId(body.materialId);
+  const text = typeof body.text === 'string' ? body.text : '';
+  if (file) validateUploadedFile(file);
+  const given = [materialId, file, text.trim()].filter(Boolean).length;
+  if (given !== 1) throw new BadRequestException('Choose one source: a library material, an uploaded file, or a pasted course outline.');
+  return this.planBuilder.extractSyllabus(user.sub, { course, materialId, text, file });
+}
+
+/** Premium: the server schedules, the AI writes the daily tasks, and the plan is saved as the active plan. */
+@Post('study-plan/build')
+@Throttle({ default: { limit: 3, ttl: 60_000 } })
+async buildStudyPlan(@Body() body: Record<string, unknown>, @CurrentUser() user: AuthUser) {
+  const course = validateText(body.course, 'Course');
+  if (!course) throw new BadRequestException('Enter the course title.');
+  const syllabusId = typeof body.syllabusId === 'string' && /^[0-9a-f-]{36}$/i.test(body.syllabusId) ? body.syllabusId : '';
+  if (!syllabusId) throw new BadRequestException('Read your material first.');
+  const examDate = typeof body.examDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.examDate) ? body.examDate : '';
+  if (!examDate) throw new BadRequestException('The exam date is required.');
+  const hoursPerDay = Number(body.hoursPerDay);
+  if (!Number.isFinite(hoursPerDay) || hoursPerDay < 0.5 || hoursPerDay > 12) throw new BadRequestException('Study hours per day must be between 0.5 and 12.');
+  const days = Array.isArray(body.studyWeekdays) ? body.studyWeekdays.map(Number) : [];
+  if (!days.length || days.some((d) => !Number.isInteger(d) || d < 0 || d > 6) || days.length > 7) throw new BadRequestException('Choose the days of the week you can study.');
+  const topics = Array.isArray(body.topics) ? body.topics : [];
+  if (!topics.length || topics.length > 150) throw new BadRequestException('Keep between 1 and 150 topics.');
+  const confirmed = topics.map((t: any) => ({
+    id: typeof t?.id === 'string' ? t.id.slice(0, 20) : '',
+    title: typeof t?.title === 'string' ? t.title : '',
+    subtopics: Array.isArray(t?.subtopics) ? t.subtopics.filter((s: unknown) => typeof s === 'string').slice(0, 12) : [],
+  }));
+  const courseCode = typeof body.courseCode === 'string' && body.courseCode.trim() ? body.courseCode.trim().slice(0, 20) : null;
+  return this.planBuilder.buildPlan(user.sub, { syllabusId, course, courseCode, examDate, hoursPerDay, studyWeekdays: [...new Set(days)], topics: confirmed });
+}
+
+@Get('study-plan/:id/progress')
+@Throttle({ default: { limit: 30, ttl: 60_000 } })
+async getStudyPlanProgress(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+  return this.planBuilder.getProgress(user.sub, validateMaterialId(id) as string);
+}
+
+@Post('study-plan/:id/reschedule')
+@Throttle({ default: { limit: 3, ttl: 60_000 } })
+async rescheduleStudyPlan(@Param('id') id: string, @Body() body: { confirm?: unknown }, @CurrentUser() user: AuthUser) {
+  return this.planBuilder.reschedule(user.sub, validateMaterialId(id) as string, body?.confirm === true);
+}
+
+@Get('study-plan/:id/resources')
+@Throttle({ default: { limit: 20, ttl: 60_000 } })
+async getStudyPlanResources(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+  return this.planBuilder.getResources(user.sub, validateMaterialId(id) as string);
 }
 
 @Get('study-plan/current')
