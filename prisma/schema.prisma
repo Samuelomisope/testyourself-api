@@ -170,9 +170,13 @@ model RefreshToken {
   expiresAt  DateTime
   revokedAt  DateTime?
   deviceInfo String?
+  // One sign-in and every token rotated from it share a family. Showing a token that was already rotated again revokes the family.
+  familyId   String?
+  rotatedAt  DateTime?
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([familyId])
 }
 
 model Admin {
