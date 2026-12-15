@@ -78,6 +78,17 @@ describe('StudyReminderService', () => {
     return { svc: new StudyReminderService(prisma, email, jwt), prisma, email };
   }
 
+  it('reports missed days and days to the exam, ignoring days moved by a catch-up', async () => {
+    const t = build({
+      plans: [{ userId: 'u1', subject: 'MEE', startDate: day(4), examDate: new Date(day(4).getTime() + 13 * 86_400_000), daysAvailable: 14, entries: [
+        { day: 1, tasks: ['a'] }, { day: 2, tasks: ['a'], superseded: true }, { day: 3, tasks: ['a'] }, { day: 4, tasks: ['a', 'b'] },
+      ], completedTasks: { '1': [0] } }],
+      users: [{ id: 'u1' }],
+    });
+    const c = await t.svc.findCandidates(now);
+    expect(c[0]).toMatchObject({ planRemaining: 2, missedDays: 1, daysToExam: 10 });
+  });
+
   it('counts only unfinished tasks of today and due cards, and makes no user query when nobody has work', async () => {
     const none = build({ plans: [{ userId: 'u1', subject: 'MEE', startDate: day(2), daysAvailable: 5, entries: [{ day: 2, tasks: ['a', 'b'] }], completedTasks: { '2': [0, 1] } }] });
     expect(await none.svc.findCandidates(now)).toEqual([]);
@@ -90,7 +101,7 @@ describe('StudyReminderService', () => {
     });
     const c = await some.svc.findCandidates(now);
     expect(c).toEqual([
-      { userId: 'u1', planSubject: 'MEE', planRemaining: 2, dueCards: 0 },
+      { userId: 'u1', planSubject: 'MEE', planRemaining: 2, dueCards: 0, missedDays: 0, daysToExam: null },
       { userId: 'u2', planRemaining: 0, dueCards: 4 },
     ]);
   });

@@ -92,7 +92,9 @@ describe('StudyPlanBuilderService', () => {
         findFirst: jest.fn(),
         updateMany: jest.fn(),
         create: jest.fn(async ({ data }: any) => ({ id: 'plan1', ...data })),
+        update: jest.fn(async ({ data }: any) => ({ id: 'p', ...data })),
       },
+      classroomAttempt: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn((fn: any) => fn(prisma)),
     };
     cache = {
@@ -412,6 +414,89 @@ describe('StudyPlanBuilderService', () => {
       source: { kind: 'LIBRARY', materialId: 'mat1' },
     });
     expect(data.entries[0].planInfo).toBeUndefined();
+  });
+
+  describe('catch-up and weak topics', () => {
+    const topics = [
+      { id: 'a', title: 'Alpha', subtopics: ['x'] },
+      { id: 'b', title: 'Beta' },
+      { id: 'c', title: 'Gamma' },
+    ];
+    const plan = {
+      id: 'p',
+      userId: 'u',
+      subject: 'MME 311 – Materials',
+      hoursPerDay: 2,
+      startDate: new Date('2026-12-01T00:00:00+01:00'),
+      examDate: new Date('2026-12-30T00:00:00Z'),
+      entries: [
+        { day: 1, type: 'LEARN', tasks: ['a'], topicIds: ['a'] },
+        { day: 2, type: 'LEARN', tasks: ['b'], topicIds: ['b'] },
+        { day: 3, type: 'LEARN', tasks: ['c'], topicIds: ['c'] },
+      ],
+      completedTasks: { '1': [0] },
+      meta: {
+        version: 1,
+        topics,
+        studyWeekdays: [0, 1, 2, 3, 4, 5, 6],
+        summary: { hoursPerDay: 2 },
+        warnings: [],
+      },
+    };
+    const now = new Date('2026-12-04T10:00:00Z'); // plan day 4
+
+    it('flags weak topics from lesson check-ins', async () => {
+      prisma.studyPlan.findFirst.mockResolvedValue(plan);
+      prisma.classroomAttempt.findMany.mockResolvedValue([
+        { score: 1, total: 5, assessment: { session: { title: 'Beta' } } },
+        { score: 5, total: 5, assessment: { session: { title: 'Alpha' } } },
+      ]);
+      const p = await service.getProgress('u', 'p', now);
+      expect(p.weakTopics).toEqual([
+        { id: 'b', title: 'Beta', percent: 20, attempts: 1 },
+      ]);
+    });
+
+    it('previews without saving', async () => {
+      prisma.studyPlan.findFirst.mockResolvedValue(plan);
+      const r: any = await service.reschedule('u', 'p', false, now);
+      expect(r.applied).toBe(false);
+      expect(r.topics).toEqual(['Beta', 'Gamma']);
+      expect(r.days[0].day).toBe(4);
+      expect(r.days[r.days.length - 1].type).toBe('EXAM');
+      expect(prisma.studyPlan.update).not.toHaveBeenCalled();
+      expect(ai.generate).not.toHaveBeenCalled();
+    });
+
+    it('confirm keeps past days, supersedes unfinished ones and saves history', async () => {
+      prisma.studyPlan.findFirst.mockResolvedValue(plan);
+      await service.reschedule('u', 'p', true, now);
+      const data = prisma.studyPlan.update.mock.calls[0][0].data;
+      const byDay = new Map<number, any>(
+        data.entries.map((e: any) => [e.day, e]),
+      );
+      expect(byDay.get(1).superseded).toBeUndefined();
+      expect(byDay.get(2).superseded).toBe(true);
+      expect(byDay.get(3).superseded).toBe(true);
+      expect(byDay.get(4).aiWritten).toBe(true);
+      expect(data.completedTasks).toEqual({ '1': [0] });
+      expect(data.meta.history).toHaveLength(1);
+      expect(data.meta.reschedules[0]).toMatchObject({ fromDay: 4, topics: 2 });
+    });
+
+    it('refuses a simple plan and a finished one', async () => {
+      prisma.studyPlan.findFirst.mockResolvedValue({ ...plan, meta: null });
+      await expect(
+        service.reschedule('u', 'p', false, now),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      prisma.studyPlan.findFirst.mockResolvedValue({
+        ...plan,
+        completedTasks: { '1': [0], '2': [0], '3': [0] },
+      });
+      await expect(
+        service.reschedule('u', 'p', false, now),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
   });
 
   describe('progress and resources', () => {

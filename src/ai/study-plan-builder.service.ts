@@ -14,6 +14,14 @@ import { UploadService } from '../upload/upload.service';
 import { TextExtractionService } from '../classification/services/text-extraction.service';
 import { PREMIUM_SELECT, hasPremiumAccess } from '../common/premium-access';
 import { computeProgress } from './study-plan-progress';
+import {
+  mergeEntries,
+  remainingTopics,
+  RescheduleError,
+  weakTopics,
+  type MetaTopic,
+} from './study-plan-reschedule';
+import { getPlanDayNumber } from './study-plan.utils';
 import { mapLimit } from '../classroom/classroom-coverage';
 import { ScheduleError, buildSchedule } from './study-plan-schedule';
 import {
@@ -301,6 +309,9 @@ export class StudyPlanBuilderService {
         startPercent: t.startPercent,
         endPercent: t.endPercent,
         heading: t.heading,
+        chars: t.chars,
+        complexity: t.complexity,
+        calculations: t.calculations,
       })),
       excluded,
       combined: schedule.groups
@@ -352,7 +363,172 @@ export class StudyPlanBuilderService {
       where: { id: planId, userId },
     });
     if (!plan) throw new NotFoundException('Study plan not found.');
-    return computeProgress(plan, now);
+    const progress = computeProgress(plan, now);
+    const meta = (
+      plan.meta && typeof plan.meta === 'object' ? plan.meta : {}
+    ) as { topics?: MetaTopic[] };
+    let weak: ReturnType<typeof weakTopics> = [];
+    if (meta.topics?.length) {
+      const rows = await this.prisma.classroomAttempt.findMany({
+        where: { userId, createdAt: { gte: plan.startDate } },
+        select: {
+          score: true,
+          total: true,
+          assessment: { select: { session: { select: { title: true } } } },
+        },
+        take: 500,
+      });
+      weak = weakTopics(
+        rows.map((r) => ({
+          title: r.assessment?.session?.title ?? '',
+          score: r.score,
+          total: r.total,
+        })),
+        meta.topics,
+      );
+    }
+    return { ...progress, weakTopics: weak };
+  }
+
+  /** Plans the days that are left for the topics not yet finished. Preview writes nothing; confirm asks the AI for the words and saves. */
+  async reschedule(
+    userId: string,
+    planId: string,
+    confirm: boolean,
+    now = new Date(),
+  ) {
+    await this.requirePremium(userId);
+    const plan = await this.prisma.studyPlan.findFirst({
+      where: { id: planId, userId },
+    });
+    if (!plan) throw new NotFoundException('Study plan not found.');
+    const meta = (
+      plan.meta && typeof plan.meta === 'object' ? plan.meta : null
+    ) as {
+      topics?: MetaTopic[];
+      studyWeekdays?: number[];
+      summary?: { hoursPerDay?: number };
+      warnings?: string[];
+      history?: unknown[];
+      reschedules?: unknown[];
+    } | null;
+    if (!meta?.topics?.length || !plan.examDate)
+      throw new BadRequestException(
+        'Only a full exam plan can be rescheduled.',
+      );
+    const progress = computeProgress(plan, now);
+    const todayDay = getPlanDayNumber(plan.startDate, now);
+    const today = lagosToday(now);
+    const examDate = plan.examDate.toISOString().slice(0, 10);
+
+    let remaining;
+    let schedule;
+    try {
+      remaining = remainingTopics(meta.topics, progress);
+      schedule = buildSchedule({
+        today,
+        examDate,
+        hoursPerDay: meta.summary?.hoursPerDay ?? plan.hoursPerDay,
+        studyWeekdays: meta.studyWeekdays?.length
+          ? meta.studyWeekdays
+          : [0, 1, 2, 3, 4, 5, 6],
+        topics: remaining.topics,
+      });
+    } catch (error) {
+      if (error instanceof ScheduleError || error instanceof RescheduleError)
+        throw new BadRequestException(error.message);
+      throw error;
+    }
+    const titleOf = new Map(meta.topics.map((t) => [t.id, t.title]));
+    const dayView = (d: (typeof schedule.days)[number]) => ({
+      day: d.day + todayDay - 1,
+      date: d.date,
+      type: d.type,
+      minutes: d.minutes,
+      topics: d.topicIds.map((id) => titleOf.get(id) ?? id),
+    });
+    if (!confirm) {
+      return {
+        applied: false,
+        todayDay,
+        topics: remaining.kept.map((t) => t.title),
+        notCovered: schedule.uncovered.map((id) => titleOf.get(id) ?? id),
+        warnings: schedule.warnings,
+        days: schedule.days.map(dayView),
+        note: 'Today and later days are replaced. Ticks on those days are cleared. Earlier days stay as they are.',
+      };
+    }
+
+    const topicOf = new Map(
+      remaining.kept.map((t) => [
+        t.id,
+        {
+          id: t.id,
+          title: t.title,
+          summary: '',
+          subtopics: t.subtopics ?? [],
+          excerpt: '',
+        },
+      ]),
+    );
+    const jobs: DayJob[] = schedule.days.map((day) => ({
+      day,
+      topics: day.topicIds
+        .map((id) => topicOf.get(id))
+        .filter((t): t is NonNullable<typeof t> => !!t),
+    }));
+    const written = await this.writeDays(
+      plan.subject,
+      jobs.filter((j) => j.day.slots.length),
+    );
+    const fresh = jobs.map((job) =>
+      composeEntry(job, written.get(job.day.day) ?? null),
+    );
+    const study = fresh.filter((e) => e.activities.length);
+    const fallbackDays = study.filter((e) => !e.aiWritten).length;
+    if (study.length && fallbackDays > study.length / 2)
+      throw new BadGatewayException(
+        'The tutor could not write your new tasks right now. Nothing was changed. Try again in a moment.',
+      );
+
+    const merged = mergeEntries(
+      (Array.isArray(plan.entries) ? plan.entries : []) as never,
+      fresh as never,
+      todayDay,
+      (plan.completedTasks && typeof plan.completedTasks === 'object'
+        ? plan.completedTasks
+        : {}) as Record<string, number[]>,
+    );
+    const nextMeta = {
+      ...meta,
+      warnings: [...(meta.warnings ?? []), ...schedule.warnings],
+      history: [
+        ...(meta.history ?? []),
+        { at: now.toISOString(), fromDay: todayDay, entries: merged.dropped },
+      ].slice(-3),
+      reschedules: [
+        ...(meta.reschedules ?? []),
+        {
+          at: now.toISOString(),
+          fromDay: todayDay,
+          topics: remaining.kept.length,
+        },
+      ].slice(-10),
+    };
+    const updated = await this.prisma.studyPlan.update({
+      where: { id: plan.id },
+      data: {
+        entries: merged.entries as never,
+        completedTasks: merged.completedTasks as never,
+        meta: nextMeta as never,
+      },
+    });
+    return {
+      applied: true,
+      plan: updated,
+      fallbackDays,
+      warnings: schedule.warnings,
+    };
   }
 
   /**
