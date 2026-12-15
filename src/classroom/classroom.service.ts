@@ -368,7 +368,8 @@ export class ClassroomService {
   /** Permanently deletes every mastery row of the student. A real delete, not a flag. */
   async clearMastery(userId: string) {
     const result = await this.db.classroomMastery.deleteMany({ where: { userId } });
-    return { deleted: result.count };
+    const practice = await this.db.practiceResult.deleteMany({ where: { userId } });
+    return { deleted: result.count + practice.count };
   }
 
   /**
