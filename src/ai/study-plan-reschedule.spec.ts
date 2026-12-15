@@ -3,6 +3,8 @@ import {
   remainingTopics,
   RescheduleError,
   weakTopics,
+  mergeWeak,
+  practiceWeakTopics,
 } from './study-plan-reschedule';
 import type { PlanProgress } from './study-plan-progress';
 
@@ -113,5 +115,61 @@ describe('weakTopics', () => {
     expect(
       weakTopics([{ title: 'Ventilation', score: 1, total: 0 }], topics),
     ).toEqual([]);
+  });
+});
+
+describe('practice weak topics', () => {
+  const topics = [
+    { id: 'a', title: 'Alpha' },
+    { id: 'b', title: 'Beta' },
+  ];
+  it('needs 5 questions and under 60%', () => {
+    const rows = [
+      {
+        topics: [
+          { topicId: 'a', correct: 1, asked: 3 },
+          { topicId: 'b', correct: 1, asked: 2 },
+        ],
+      },
+      {
+        topics: [
+          { topicId: 'a', correct: 1, asked: 3 },
+          { topicId: 'zzz', correct: 0, asked: 9 },
+        ],
+      },
+    ];
+    expect(practiceWeakTopics(rows, topics)).toEqual([
+      { id: 'a', title: 'Alpha', percent: 33, attempts: 6 },
+    ]);
+  });
+  it('ignores bad rows and strong topics', () => {
+    expect(
+      practiceWeakTopics(
+        [
+          { topics: 'x' },
+          {
+            topics: [
+              { topicId: 'a', correct: 5, asked: 5 },
+              { topicId: 'b', correct: 9, asked: 5 },
+            ],
+          },
+        ],
+        topics,
+      ),
+    ).toEqual([]);
+  });
+  it('merge keeps the lower score once', () => {
+    expect(
+      mergeWeak(
+        [
+          { id: 'a', percent: 40 },
+          { id: 'b', percent: 50 },
+        ],
+        [{ id: 'a', percent: 30 }],
+      ),
+    ).toEqual([
+      { id: 'a', percent: 30 },
+      { id: 'b', percent: 50 },
+    ]);
   });
 });

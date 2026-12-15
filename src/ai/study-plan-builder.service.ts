@@ -19,6 +19,8 @@ import {
   remainingTopics,
   RescheduleError,
   weakTopics,
+  mergeWeak,
+  practiceWeakTopics,
   type MetaTopic,
 } from './study-plan-reschedule';
 import { getPlanDayNumber } from './study-plan.utils';
@@ -387,7 +389,73 @@ export class StudyPlanBuilderService {
         meta.topics,
       );
     }
+    if (meta.topics?.length) {
+      const practice = await this.prisma.practiceResult.findMany({
+        where: { userId, planId: plan.id },
+        select: { topics: true },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+      });
+      weak = mergeWeak(weak, practiceWeakTopics(practice, meta.topics));
+    }
     return { ...progress, weakTopics: weak };
+  }
+
+  /**
+   * Tags each quiz question with the plan topic it belongs to, in a separate small AI call so the cached quiz is untouched.
+   * Any failure returns the questions as they were: no tags is better than wrong tags.
+   */
+  async tagQuestions<T extends { question?: string }>(
+    userId: string,
+    planId: string,
+    questions: T[],
+  ): Promise<Array<T & { topicId?: string }>> {
+    try {
+      const plan = await this.prisma.studyPlan.findFirst({
+        where: { id: planId, userId },
+        select: { meta: true },
+      });
+      const topics = (
+        (plan?.meta as { topics?: MetaTopic[] } | null)?.topics ?? []
+      ).slice(0, 60);
+      if (!topics.length || !questions.length) return questions;
+      const prompt =
+        'Match each exam question to the ONE course topic it is about. Answer only with JSON: {"tags":[{"q":1,"topic":"T2"}]}. ' +
+        'Leave a question out if no topic clearly fits.\nTopics:\n' +
+        topics.map((t, i) => `T${i + 1}. ${t.title}`).join('\n') +
+        '\nQuestions:\n' +
+        questions
+          .map((q, i) => `${i + 1}. ${String(q.question ?? '').slice(0, 300)}`)
+          .join('\n');
+      const reply = await this.ai.generate(prompt);
+      if (reply.providerUsed === 'none') return questions;
+      const tags = (
+        extractJson(reply.text) as {
+          tags?: Array<{ q?: unknown; topic?: unknown }>;
+        } | null
+      )?.tags;
+      if (!Array.isArray(tags)) return questions;
+      const out: Array<T & { topicId?: string }> = questions.map((q) => ({
+        ...q,
+      }));
+      for (const t of tags) {
+        const qi = Number(t?.q) - 1;
+        const ti = Number(String(t?.topic).replace(/^T/i, '')) - 1;
+        if (
+          Number.isInteger(qi) &&
+          Number.isInteger(ti) &&
+          out[qi] &&
+          topics[ti]
+        )
+          out[qi].topicId = topics[ti].id;
+      }
+      return out;
+    } catch (error) {
+      this.logger.warn(
+        `Quiz topic tagging failed: ${error instanceof Error ? error.message : 'unknown'}`,
+      );
+      return questions;
+    }
   }
 
   /** Plans the days that are left for the topics not yet finished. Preview writes nothing; confirm asks the AI for the words and saves. */

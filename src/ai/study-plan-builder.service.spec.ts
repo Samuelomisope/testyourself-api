@@ -95,6 +95,7 @@ describe('StudyPlanBuilderService', () => {
         update: jest.fn(async ({ data }: any) => ({ id: 'p', ...data })),
       },
       classroomAttempt: { findMany: jest.fn().mockResolvedValue([]) },
+      practiceResult: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn((fn: any) => fn(prisma)),
     };
     cache = {
@@ -455,6 +456,36 @@ describe('StudyPlanBuilderService', () => {
       expect(p.weakTopics).toEqual([
         { id: 'b', title: 'Beta', percent: 20, attempts: 1 },
       ]);
+    });
+
+    it('adds weak topics from saved practice results', async () => {
+      prisma.studyPlan.findFirst.mockResolvedValue(plan);
+      prisma.practiceResult.findMany.mockResolvedValue([
+        { topics: [{ topicId: 'c', correct: 1, asked: 6 }] },
+      ]);
+      const p = await service.getProgress('u', 'p', now);
+      expect(p.weakTopics).toEqual([
+        { id: 'c', title: 'Gamma', percent: 17, attempts: 6 },
+      ]);
+    });
+
+    it('tags quiz questions with plan topics and drops invalid tags', async () => {
+      prisma.studyPlan.findFirst.mockResolvedValue(plan);
+      ai.generate.mockResolvedValueOnce({
+        providerUsed: 'x',
+        modelUsed: 'm',
+        isUncertain: false,
+        text: '{"tags":[{"q":1,"topic":"T2"},{"q":2,"topic":"T9"},{"q":7,"topic":"T1"}]}',
+      });
+      const qs = [{ question: 'one' }, { question: 'two' }];
+      const out = await service.tagQuestions('u', 'p', qs);
+      expect(out).toEqual([
+        { question: 'one', topicId: 'b' },
+        { question: 'two' },
+      ]);
+      expect(qs[0]).toEqual({ question: 'one' });
+      ai.generate.mockRejectedValueOnce(new Error('down'));
+      expect(await service.tagQuestions('u', 'p', qs)).toEqual(qs);
     });
 
     it('previews without saving', async () => {

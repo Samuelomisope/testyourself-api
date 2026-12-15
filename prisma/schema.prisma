@@ -145,6 +145,7 @@ model User {
   classroomUsage ClassroomUsage[]
   classroomAttempts ClassroomAttempt[]
   classroomMastery ClassroomMastery[]
+  practiceResults  PracticeResult[]
 }
 
 model PremiumPayment {
@@ -1157,4 +1158,23 @@ model AiUsageEvent {
 
   @@index([createdAt])
   @@index([userId, createdAt])
+}
+
+// The score of one past-question practice session. Saved only when the student finishes. When it was started from a study plan,
+// `topics` holds how many questions of each plan topic were asked and answered correctly. Deleted with the account and with
+// "Delete my learning data".
+model PracticeResult {
+  id         String   @id @default(uuid())
+  userId     String
+  materialId String
+  planId     String?
+  courseCode String?  @db.VarChar(20)
+  score      Int
+  total      Int
+  topics     Json?
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([planId])
 }

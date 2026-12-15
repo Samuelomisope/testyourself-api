@@ -38,6 +38,7 @@ import { ClassificationModule } from './classification/classification.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { NotificationsModule } from './notifications/notifications.module';
 import { PushModule } from './push/push.module';
+import { PracticeModule } from './practice/practice.module';
 import { BillingModule } from './billing/billing.module';
 import { SearchModule } from './search/search.module';
 import { ClassroomModule } from './classroom/classroom.module';
@@ -83,6 +84,7 @@ import { OnboardingModule } from './onboarding/onboarding.module';
     ClassificationModule,
     NotificationsModule,
     PushModule,
+    PracticeModule,
     BillingModule,
     SearchModule,
     ClassroomModule,

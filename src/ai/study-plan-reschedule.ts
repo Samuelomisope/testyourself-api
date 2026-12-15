@@ -114,3 +114,64 @@ export function weakTopics(
   }
   return out.sort((a, b) => a.percent - b.percent);
 }
+
+export const WEAK_MIN_QUESTIONS = 5;
+
+type PracticeRow = { topics?: unknown };
+/** Weak topics from saved practice results: under 60% over at least 5 questions of that topic. Fewer questions say too little. */
+export function practiceWeakTopics(
+  rows: PracticeRow[],
+  topics: Array<{ id: string; title: string }>,
+) {
+  const known = new Map(topics.map((t) => [t.id, t.title]));
+  const sums = new Map<string, { correct: number; asked: number }>();
+  for (const r of rows) {
+    if (!Array.isArray(r.topics)) continue;
+    for (const t of r.topics as Array<{
+      topicId?: unknown;
+      correct?: unknown;
+      asked?: unknown;
+    }>) {
+      if (typeof t.topicId !== 'string' || !known.has(t.topicId)) continue;
+      const asked = Number(t.asked);
+      const correct = Number(t.correct);
+      if (
+        !Number.isInteger(asked) ||
+        !Number.isInteger(correct) ||
+        asked <= 0 ||
+        correct < 0 ||
+        correct > asked
+      )
+        continue;
+      const row = sums.get(t.topicId) ?? { correct: 0, asked: 0 };
+      row.correct += correct;
+      row.asked += asked;
+      sums.set(t.topicId, row);
+    }
+  }
+  const out: Array<{
+    id: string;
+    title: string;
+    percent: number;
+    attempts: number;
+  }> = [];
+  for (const [id, row] of sums) {
+    if (row.asked < WEAK_MIN_QUESTIONS) continue;
+    const percent = Math.round((row.correct / row.asked) * 100);
+    if (percent < WEAK_BELOW_PERCENT)
+      out.push({ id, title: known.get(id)!, percent, attempts: row.asked });
+  }
+  return out;
+}
+
+/** One list from both sources; a topic weak in both keeps its lower score. */
+export function mergeWeak<T extends { id: string; percent: number }>(
+  ...lists: T[][]
+): T[] {
+  const best = new Map<string, T>();
+  for (const item of lists.flat()) {
+    const cur = best.get(item.id);
+    if (!cur || item.percent < cur.percent) best.set(item.id, item);
+  }
+  return [...best.values()].sort((a, b) => a.percent - b.percent);
+}

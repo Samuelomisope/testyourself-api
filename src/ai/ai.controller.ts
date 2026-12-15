@@ -114,7 +114,7 @@ return result;
   // Generate quiz from an existing library material
  @Post('quiz/from-material')
 async generateQuizFromMaterial(
-  @Body() body: { materialId: string; count?: number; difficulty?: string },
+  @Body() body: { materialId: string; count?: number; difficulty?: string; planId?: string },
   @CurrentUser() user: AuthUser,
 ) {
   if (typeof body.materialId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.materialId)) {
@@ -128,6 +128,11 @@ async generateQuizFromMaterial(
     materialId: body.materialId,
     payload: { count, difficulty },
   });
+  const planId = body.planId == null ? null : validateMaterialId(body.planId);
+  const questions = (result as { questions?: Array<{ question?: string }> })?.questions;
+  if (planId && Array.isArray(questions)) {
+    return { ...(result as object), questions: await this.planBuilder.tagQuestions(user.sub, planId, questions) };
+  }
   return result;
  }
 

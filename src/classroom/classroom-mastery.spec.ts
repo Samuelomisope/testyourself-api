@@ -87,6 +87,7 @@ describe('ClassroomService mastery', () => {
     db = {
       user: { findUnique: jest.fn() },
       classroomMastery: { findUnique: jest.fn(), findMany: jest.fn(), deleteMany: jest.fn() },
+      practiceResult: { deleteMany: jest.fn().mockResolvedValue({ count: 2 }) },
       $executeRaw: jest.fn().mockResolvedValue(1),
     };
     service = new ClassroomService(db, {} as any, {} as any, {} as any);
@@ -147,7 +148,8 @@ describe('ClassroomService mastery', () => {
     expect(db.classroomMastery.findMany.mock.calls[0][0].where).toEqual({ userId: 'u' });
     expect(JSON.stringify(db.classroomMastery.findMany.mock.calls[0][0].select)).not.toContain('topicKey');
     db.classroomMastery.deleteMany.mockResolvedValue({ count: 4 });
-    await expect(service.clearMastery('u')).resolves.toEqual({ deleted: 4 });
+    await expect(service.clearMastery('u')).resolves.toEqual({ deleted: 6 });
+    expect(db.practiceResult.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u' } });
     expect(db.classroomMastery.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u' } });
   });
 
