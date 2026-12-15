@@ -50,6 +50,11 @@ const MIN_CHARS = 300;
 const SYLLABUS_TTL_SECONDS = 3 * 60 * 60;
 const DAYS_PER_CALL = 4;
 const PARALLEL_CALLS = 3;
+/**
+ * Render ends a request after about 100 seconds. No new AI call is started after this long, so the answer can still be sent in
+ * time. Whatever was not reached uses the document's own headings (syllabus) or plain task text (daily tasks), and is disclosed.
+ */
+export const STEP_BUDGET_MS = 55_000;
 const DOCX =
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
@@ -156,10 +161,17 @@ export class StudyPlanBuilderService {
     const chunks = toChunks(text);
     const batches = batchChunks(chunks);
     let failed = 0;
+    let late = 0;
+    const deadline = Date.now() + STEP_BUDGET_MS;
     const results = await mapLimit(
       batches,
       PARALLEL_CALLS,
       async (batch, i) => {
+        if (Date.now() > deadline) {
+          late += 1;
+          failed += 1;
+          return headingFallback(batch);
+        }
         try {
           const reply = await this.ai.generate(
             buildSyllabusPrompt(input.course, batch, i === 0),
@@ -184,7 +196,7 @@ export class StudyPlanBuilderService {
       );
     if (failed)
       warnings.push(
-        `${failed} of ${batches.length} parts of the document could not be analysed by the AI, so their topics come from the document's own headings and may be missing subtopics. Check them below.`,
+        `${failed} of ${batches.length} parts of the document could not be analysed by the AI${late ? ` (${late} ran out of time on a long document)` : ''}, so their topics come from the document's own headings and may be missing subtopics. Check them below.`,
       );
     const { topics, joined } = assembleSyllabus(chunks, results.flat());
     if (!topics.length)
@@ -275,7 +287,7 @@ export class StudyPlanBuilderService {
         .map((id) => topicOf.get(id))
         .filter((t): t is SyllabusTopic => !!t),
     }));
-    const written = await this.writeDays(
+    const { done: written, skipped } = await this.writeDays(
       cached.course,
       jobs.filter((j) => j.day.slots.length),
     );
@@ -284,7 +296,11 @@ export class StudyPlanBuilderService {
     );
     const studyEntries = entries.filter((e) => e.activities.length);
     const fallbackDays = studyEntries.filter((e) => !e.aiWritten).length;
-    if (studyEntries.length && fallbackDays > studyEntries.length / 2) {
+    // Running out of time is not the AI failing: the plan is still saved, with the rest in plain words. Only when the AI wrote nothing at all is it refused.
+    const tooMuchFailed = skipped
+      ? written.size === 0
+      : fallbackDays > studyEntries.length / 2;
+    if (studyEntries.length && tooMuchFailed) {
       throw new BadGatewayException(
         'The tutor could not write your daily tasks right now. Nothing was saved. Try again in a moment.',
       );
@@ -293,7 +309,7 @@ export class StudyPlanBuilderService {
     const warnings = [...cached.warnings, ...schedule.warnings];
     if (fallbackDays)
       warnings.push(
-        `${fallbackDays} day${fallbackDays === 1 ? '' : 's'} could not be written in detail by the AI and ${fallbackDays === 1 ? 'has' : 'have'} plainer instructions taken from your syllabus.`,
+        `${fallbackDays} day${fallbackDays === 1 ? '' : 's'} ${skipped ? 'ran out of time on a long plan, so ' : 'could not be written in detail by the AI and '}${fallbackDays === 1 ? 'has' : 'have'} plainer instructions taken from your syllabus.`,
       );
     if (excluded.length)
       warnings.push(
@@ -545,7 +561,7 @@ export class StudyPlanBuilderService {
         .map((id) => topicOf.get(id))
         .filter((t): t is NonNullable<typeof t> => !!t),
     }));
-    const written = await this.writeDays(
+    const { done: written, skipped } = await this.writeDays(
       plan.subject,
       jobs.filter((j) => j.day.slots.length),
     );
@@ -554,7 +570,10 @@ export class StudyPlanBuilderService {
     );
     const study = fresh.filter((e) => e.activities.length);
     const fallbackDays = study.filter((e) => !e.aiWritten).length;
-    if (study.length && fallbackDays > study.length / 2)
+    if (
+      study.length &&
+      (skipped ? written.size === 0 : fallbackDays > study.length / 2)
+    )
       throw new BadGatewayException(
         'The tutor could not write your new tasks right now. Nothing was changed. Try again in a moment.',
       );
@@ -681,15 +700,22 @@ export class StudyPlanBuilderService {
   private async writeDays(
     course: string,
     jobs: DayJob[],
-  ): Promise<Map<number, WrittenDay>> {
+  ): Promise<{ done: Map<number, WrittenDay>; skipped: number }> {
     const done = new Map<number, WrittenDay>();
+    const deadline = Date.now() + STEP_BUDGET_MS;
+    let skipped = 0;
     for (let pass = 0; pass < 2; pass++) {
       const todo = jobs.filter((j) => !done.has(j.day.day));
       if (!todo.length) break;
       const groups: DayJob[][] = [];
       for (let i = 0; i < todo.length; i += DAYS_PER_CALL)
         groups.push(todo.slice(i, i + DAYS_PER_CALL));
+      let passSkipped = 0;
       await mapLimit(groups, PARALLEL_CALLS, async (group) => {
+        if (Date.now() > deadline) {
+          passSkipped += group.length;
+          return;
+        }
         try {
           const reply = await this.ai.generate(buildDayPrompt(course, group));
           if (reply.providerUsed === 'none') return;
@@ -701,8 +727,9 @@ export class StudyPlanBuilderService {
           );
         }
       });
+      skipped = passSkipped;
     }
-    return done;
+    return { done, skipped: Math.min(skipped, jobs.length) };
   }
 
   private async readSource(

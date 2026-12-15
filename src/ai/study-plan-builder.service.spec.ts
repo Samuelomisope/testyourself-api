@@ -356,6 +356,29 @@ describe('StudyPlanBuilderService', () => {
     expect(prisma.studyPlan.updateMany).not.toHaveBeenCalled();
   });
 
+  it('still saves the plan when a long plan runs out of time, and says so', async () => {
+    const s = await syllabus();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    const spy = jest
+      .spyOn(Date, 'now')
+      .mockImplementation(() => real() + offset);
+    const original = ai.generate.getMockImplementation();
+    let calls = 0;
+    ai.generate.mockImplementation(async (p: string) => {
+      calls += 1;
+      if (calls > 3) offset = 60_000; // time passes once the first calls are out
+      return original!(p);
+    });
+    try {
+      const out = await build(s);
+      expect(prisma.studyPlan.create).toHaveBeenCalled();
+      expect(out.warnings.join(' ')).toMatch(/ran out of time/);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('records topics the student removed, and applies renames', async () => {
     const s = await syllabus();
     const keep = s.topics.slice(1).map((t: any, i: number) => ({
