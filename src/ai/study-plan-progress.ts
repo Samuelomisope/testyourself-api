@@ -50,7 +50,9 @@ export function computeProgress(
   plan: PlanLike,
   now: Date = new Date(),
 ): PlanProgress {
-  const entries = (Array.isArray(plan.entries) ? plan.entries : []) as Entry[];
+  const entries = (
+    Array.isArray(plan.entries) ? plan.entries : []
+  ).filter((e) => !(e as { superseded?: boolean }).superseded) as Entry[];
   const ticked = (
     plan.completedTasks && typeof plan.completedTasks === 'object'
       ? plan.completedTasks

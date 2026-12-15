@@ -334,6 +334,12 @@ async getStudyPlanProgress(@Param('id') id: string, @CurrentUser() user: AuthUse
   return this.planBuilder.getProgress(user.sub, validateMaterialId(id) as string);
 }
 
+@Post('study-plan/:id/reschedule')
+@Throttle({ default: { limit: 3, ttl: 60_000 } })
+async rescheduleStudyPlan(@Param('id') id: string, @Body() body: { confirm?: unknown }, @CurrentUser() user: AuthUser) {
+  return this.planBuilder.reschedule(user.sub, validateMaterialId(id) as string, body?.confirm === true);
+}
+
 @Get('study-plan/:id/resources')
 @Throttle({ default: { limit: 20, ttl: 60_000 } })
 async getStudyPlanResources(@Param('id') id: string, @CurrentUser() user: AuthUser) {

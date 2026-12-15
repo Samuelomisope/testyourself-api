@@ -108,7 +108,7 @@ export function premiumReceiptEmail(input: PremiumReceiptInput): RenderedEmail {
 export type StudyReminderInput = {
   displayName?: string | null;
   /** Unfinished tasks in today's study plan, if the student has one. */
-  plan?: { subject: string; remaining: number } | null;
+  plan?: { subject: string; remaining: number; missedDays?: number; daysToExam?: number | null } | null;
   /** Flashcards due for review today. */
   dueCards?: number;
   unsubscribeUrl: string;
@@ -120,6 +120,8 @@ export function studyReminderEmail(input: StudyReminderInput): RenderedEmail {
   let url = BRAND.url + '/home';
   if (input.plan && input.plan.remaining > 0) {
     lines.push(`${input.plan.remaining} task${input.plan.remaining === 1 ? '' : 's'} left in today's ${input.plan.subject} study plan.`);
+    if (input.plan.missedDays && input.plan.missedDays > 0) lines.push(`You have ${input.plan.missedDays} missed day${input.plan.missedDays === 1 ? '' : 's'}. Open the plan to catch up.`);
+    if (typeof input.plan.daysToExam === 'number' && input.plan.daysToExam > 0) lines.push(`${input.plan.daysToExam} day${input.plan.daysToExam === 1 ? '' : 's'} to your exam.`);
     url = `${BRAND.url}/study-plan`;
   }
   if (input.dueCards && input.dueCards > 0) {
