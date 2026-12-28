@@ -10,10 +10,8 @@ export function reEngagementEmail(displayName?: string | null): RenderedEmail {
   return build('We miss you on UNILIB! 👋', {
     preheader: 'New study materials and your university community are waiting.',
     heading: `Welcome back, ${first(displayName)}`,
-    paragraphs: [
-      `We noticed you have not been on ${BRAND.name} lately.`,
-      'Come back to find new study materials, keep up with your university community and pick up your studies where you left off.',
-    ],
+    lead: `We noticed you have not been on ${BRAND.name} lately.`,
+    paragraphs: ['Come back to find new study materials, keep up with your university community and pick up your studies where you left off.'],
     button: { label: `Go back to ${BRAND.name}`, url: BRAND.url },
     note: `If the button does not work, copy this link into your browser: ${BRAND.url}`,
   });
@@ -61,10 +59,13 @@ export function welcomeEmail(displayName?: string | null): RenderedEmail {
   return build(`Welcome to ${BRAND.name}, ${first(displayName)}!`, {
     preheader: 'Your study materials, AI tutor and flashcards are ready.',
     heading: `Welcome to ${BRAND.name}, ${first(displayName)}`,
-    paragraphs: [
-      `You are in. ${BRAND.name} is where students find course materials and study together.`,
-      'Here is where to start:\n- Study Materials: notes and past questions for your courses\n- UniLib AI: ask questions about your own notes\n- Flashcards: short daily reviews that stick\n- Classroom: learn a topic step by step with an AI tutor',
-      'Start with the materials for the courses you are taking this semester.',
+    lead: `You are in. ${BRAND.name} is where students find course materials and study together.`,
+    paragraphs: ['Here is where to start. Begin with the materials for the courses you are taking this semester.'],
+    items: [
+      { title: 'Study Materials', text: 'Notes and past questions for your courses.' },
+      { title: 'UniLib AI', text: 'Ask questions about your own notes.' },
+      { title: 'Flashcards', text: 'Short daily reviews that stick.' },
+      { title: 'Classroom', text: 'Learn a topic step by step with an AI tutor.' },
     ],
     button: { label: 'Find my course materials', url: `${BRAND.url}/study-material` },
     note: `If the button does not work, copy this link into your browser: ${BRAND.url}/study-material`,
@@ -90,11 +91,10 @@ export function premiumReceiptEmail(input: PremiumReceiptInput): RenderedEmail {
   return build(`Your ${BRAND.name} Premium receipt`, {
     preheader: `Payment received. Premium is active until ${receiptDate(input.premiumUntil)}.`,
     heading: 'Payment received',
-    paragraphs: [
-      `Thank you, ${first(input.displayName)}. Your payment went through and ${BRAND.name} Premium is now active on your account.`,
-    ],
+    lead: `Thank you, ${first(input.displayName)}. Your payment went through and ${BRAND.name} Premium is now active on your account.`,
+    highlight: { label: 'Amount paid', value: receiptAmount(input.amount, input.currency), sub: 'Premium is now active' },
+    paragraphs: [],
     details: [
-      { label: 'Amount', value: receiptAmount(input.amount, input.currency) },
       { label: 'Paid on', value: receiptDate(input.paidAt) },
       { label: 'Premium until', value: receiptDate(input.premiumUntil) },
       { label: 'Reference', value: input.reference },
@@ -117,21 +117,26 @@ export type StudyReminderInput = {
 /** A short daily nudge, only sent when the student really has something to do. */
 export function studyReminderEmail(input: StudyReminderInput): RenderedEmail {
   const lines: string[] = [];
+  const stats: Array<{ value: string; label: string }> = [];
   let url = BRAND.url + '/home';
   if (input.plan && input.plan.remaining > 0) {
     lines.push(`${input.plan.remaining} task${input.plan.remaining === 1 ? '' : 's'} left in today's ${input.plan.subject} study plan.`);
     if (input.plan.missedDays && input.plan.missedDays > 0) lines.push(`You have ${input.plan.missedDays} missed day${input.plan.missedDays === 1 ? '' : 's'}. Open the plan to catch up.`);
     if (typeof input.plan.daysToExam === 'number' && input.plan.daysToExam > 0) lines.push(`${input.plan.daysToExam} day${input.plan.daysToExam === 1 ? '' : 's'} to your exam.`);
     url = `${BRAND.url}/study-plan`;
+    stats.push({ value: String(input.plan.remaining), label: input.plan.remaining === 1 ? 'task today' : 'tasks today' });
+    if (typeof input.plan.daysToExam === 'number' && input.plan.daysToExam > 0) stats.push({ value: String(input.plan.daysToExam), label: input.plan.daysToExam === 1 ? 'day to exam' : 'days to exam' });
   }
   if (input.dueCards && input.dueCards > 0) {
     lines.push(`${input.dueCards} flashcard${input.dueCards === 1 ? '' : 's'} due for review.`);
     if (!input.plan?.remaining) url = `${BRAND.url}/flashcards`;
+    stats.push({ value: String(input.dueCards), label: input.dueCards === 1 ? 'card due' : 'cards due' });
   }
   return build('Your study plan for today', {
     preheader: lines[0] ?? 'A few minutes today keeps your streak going.',
     heading: `Hi ${first(input.displayName)}, a quick study reminder`,
-    paragraphs: [...lines, 'A few focused minutes now is easier than cramming later.'],
+    stats,
+    paragraphs: [...(input.plan && input.plan.remaining > 0 ? [`In today's ${input.plan.subject} study plan.`] : []), ...(input.plan?.missedDays && input.plan.remaining > 0 ? [`You have ${input.plan.missedDays} missed day${input.plan.missedDays === 1 ? '' : 's'}. Open the plan to catch up.`] : []), 'A few focused minutes now is easier than cramming later.'],
     button: { label: 'Continue studying', url },
     note: `If the button does not work, copy this link into your browser: ${url}`,
     reason: `You get this because you have a study plan or flashcards on ${BRAND.name}. At most one a day, and only when there is something to do.`,

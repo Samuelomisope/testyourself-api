@@ -153,10 +153,18 @@ describe('email content', () => {
     const url = 'https://unilib.com.ng/unsubscribe?token=abc';
     const m = studyReminderEmail({ displayName: 'Ada', plan: { subject: 'MEE 301', remaining: 1 }, dueCards: 5, unsubscribeUrl: url });
     expect(m.html).toContain("1 task left in today&#39;s MEE 301 study plan");
-    expect(m.html).toContain('5 flashcards due');
+    expect(m.html).toContain('>task today<');
+    expect(m.html).toContain('>cards due<');
+    expect(m.text).toContain('5 cards due');
     expect(m.html).toContain(`href="${url}"`);
     expect(m.text).toContain(`Unsubscribe from study reminders: ${url}`);
     expect(m.html).toContain('https://unilib.com.ng/study-plan');
+  });
+  it('reminder shows missed days and days to the exam as tiles and text', () => {
+    const m = studyReminderEmail({ displayName: 'Ada', plan: { subject: 'MEE 301', remaining: 3, missedDays: 2, daysToExam: 9 }, unsubscribeUrl: 'https://u' });
+    expect(m.html).toContain('>days to exam<');
+    expect(m.html).toContain('You have 2 missed days. Open the plan to catch up.');
+    expect(m.text).toContain('9 days to exam');
   });
   it('flashcards-only reminder links to flashcards and escapes the subject', () => {
     const m = studyReminderEmail({ displayName: null, plan: { subject: '<b>x</b>', remaining: 0 }, dueCards: 1, unsubscribeUrl: 'https://u' });
